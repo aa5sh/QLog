@@ -1019,7 +1019,13 @@ bool ContactSync::applyUpsertOnDb(QSqlDatabase &db, const QJsonObject &rec,
 
     // Fingerprint-based duplicate detection (callsign + mode + band +
     // sat_name + start_time ±30 min). Mirrors the ADIF import dupe query.
+    // Only rows last written by another node can be duplicates: a local row
+    // whose origin is the sending node is one that node already holds under
+    // its own uuid, so a match is a second real QSO (e.g. a quick re-work on
+    // FT4). That node never sees a duplicate and never adopts a uuid, so
+    // treating the match as a duplicate would drop the QSO permanently.
     {
+        const QString fpOrigin  = rec.value("node").toString();
         const QString fpCall    = payload.value("callsign").toString();
         const QString fpMode    = payload.value("mode").toString();
         const QString fpBand    = payload.value("band").toString();
@@ -1037,6 +1043,7 @@ bool ContactSync::applyUpsertOnDb(QSqlDatabase &db, const QJsonObject &rec,
                               "  AND COALESCE(sat_name, '') = COALESCE(:sat_name, '') "
                               "  AND ABS(JULIANDAY(start_time) - "
                               "          JULIANDAY(datetime(:startdate))) * 24 * 60 < 30 "
+                              "  AND COALESCE(origin_node, '') <> :origin "
                               "LIMIT 1") )
             {
                 if ( errorOut ) *errorOut = dup.lastError().text();
@@ -1047,6 +1054,7 @@ bool ContactSync::applyUpsertOnDb(QSqlDatabase &db, const QJsonObject &rec,
             dup.bindValue(":band",      fpBand);
             dup.bindValue(":sat_name",  fpSat.isEmpty() ? QVariant() : QVariant(fpSat));
             dup.bindValue(":startdate", fpStart);
+            dup.bindValue(":origin",    fpOrigin);
             if ( !dup.exec() )
             {
                 if ( errorOut ) *errorOut = dup.lastError().text();

@@ -34,6 +34,7 @@ private slots:
     void renameKeepsOwnLogSyncing();
     void restartedJournalIsReadAgain();
     void otherEpochRecordsWait();
+    void quickReworkIsNotMerged();
 
 private:
     void switchTo(const QString &node);
@@ -414,6 +415,31 @@ void ContactSyncTest::otherEpochRecordsWait()
     journal.write(original);
     journal.close();
     QCOMPARE(pull(), 1);
+}
+
+void ContactSyncTest::quickReworkIsNotMerged()
+{
+    // Two real QSOs with one station minutes apart on one node. The peer
+    // must not mistake the second for a duplicate of the first: the origin
+    // never adopts a uuid for it, so the QSO would be lost.
+    switchTo(nodeA);
+    exec(INSERT_QSO);
+    exec("INSERT INTO contacts (callsign, mode, band, start_time, end_time) "
+         "VALUES ('OK1TEST', 'CW', '20m', '2026-11-01T10:05:00.000Z', '2026-11-01T10:06:00.000Z')");
+    QCOMPARE(flush(), 2);
+    switchTo(nodeB);
+    QCOMPARE(pull(), 2);
+    QCOMPARE(value("SELECT COUNT(*) FROM contacts").toInt(), 2);
+
+    // The same QSO logged independently on another node is still merged.
+    exec("INSERT INTO contacts (callsign, mode, band, start_time, end_time) "
+         "VALUES ('OK9TEST', 'SSB', '40m', '2026-11-02T10:00:00.000Z', '2026-11-02T10:01:00.000Z')");
+    QCOMPARE(flush(), 1);
+    switchTo(nodeA);
+    exec("INSERT INTO contacts (callsign, mode, band, start_time, end_time) "
+         "VALUES ('OK9TEST', 'SSB', '40m', '2026-11-02T10:01:00.000Z', '2026-11-02T10:02:00.000Z')");
+    QVERIFY(pull() >= 0);
+    QCOMPARE(value("SELECT COUNT(*) FROM contacts WHERE callsign='OK9TEST'").toInt(), 1);
 }
 
 QTEST_MAIN(ContactSyncTest)
