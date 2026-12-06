@@ -223,7 +223,8 @@ Protocol 1 uses UTF-8 JSON objects, each terminated by a newline. Example:
 
 Supported methods: `system.get_info`, `runtime.list_sources`, `runtime.get_schema`,
 `runtime.get_context`. `system.get_info` returns `protocol`, `application`, and
-`version`. `runtime.list_sources` returns source names and descriptions without
+`version`. It also returns `source_options: true` when context requests can carry
+options. `runtime.list_sources` returns source names and descriptions without
 running getters. These two methods accept only absent or empty `params`.
 
 Schema and context accept optional `params: {"sources": ["sensor", "rig"]}`.
@@ -235,6 +236,23 @@ Schema returns only selected fields, with `source` identifying their provider;
 context returns only their `values` and `issues`. Selection occurs in Context
 before dispatching requests to owner threads. An unselected provider is not
 queued, read or awaited.
+
+A context request can supply `params.options`, an object keyed by explicitly
+selected source names. A source can register an option validator with
+`RuntimeContext::addProvider()`. The validator reads only the supplied object
+and runs in the context thread before any provider is queued. Each selected
+provider receives its own validated options in its owner thread. Omitted
+options give the provider an empty object.
+
+Band Map options are `dxcc_status` (one or more exact QLog DXCC status keys)
+and `limit` (1–100, default five). Supply either or both under
+`params.options.bandmap` with `bandmap` in `params.sources`. QLog selects cluster
+spots in the main Band Map's displayed band. It matches any supplied status,
+then selects the latest stored times. Equal stored times sort by lower frequency first.
+`spotted_at` is serialized to seconds.
+Only callsign, frequency, spot time, origin, DXCC status and its satellite flag
+are returned for the selected spots. `truncated` indicates omitted matches.
+An ordinary Band Map snapshot returns detailed entries in frequency order.
 
 IDs are strings or integers within
 [-9007199254740991, 9007199254740991]; use strings for larger identifiers.
@@ -251,11 +269,11 @@ if a request exceeds 64 KiB including its newline, or queued output would exceed
 `values`/`issues` structure described below.
 Adding fields or providers requires no transport changes.
 
-On Linux, startup recovers a socket left by a crash only when a connection probe
-is refused and the endpoint is a socket. Live endpoints, ordinary files and
-symlinks are not removed; other listen failures are logged. Other platforms do
-not automatically remove endpoints: connection refusal can also indicate a full
-live listener backlog on some Unix systems.
+On Linux and macOS, crash recovery checks that a connection probe is refused and
+that the endpoint is a socket owned by the current user. macOS also requires
+exclusive endpoint ownership, established at startup by QLog's single-instance
+guard. A full listen backlog can cause a refusal on macOS. Failed listen attempts
+are logged.
 
 ## Consume a collection inside QLog
 
@@ -404,9 +422,9 @@ registry is used. If QLog rejects a selection, MCP asks the caller to refresh
 The LLM learns field meanings from the runtime schema. The server instructions
 route current-state questions to `qlog.get_live_context`; historical contacts use
 the QSO tools. Refresh schema when QLog restarts or its providers change, and
-read live context again for updated values. If QLog is not running, report that
-plainly in the operator's language. A failed read leaves current state unknown;
-do not silently substitute an earlier reading.
+read live context again for updated values. Explain connection failures in the
+operator's language. A failed read leaves current state unknown. Use a prior
+reading only when the operator asks for the last known state.
 
 ### Add a new operation later
 

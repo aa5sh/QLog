@@ -1,4 +1,7 @@
 #include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QCompleter>
@@ -6,6 +9,7 @@
 #include <QGuiApplication>
 #include <QPalette>
 #include "Data.h"
+#include "QSOFieldEnums.h"
 #include "data/Callsign.h"
 #include "core/debug.h"
 #include "BandPlan.h"
@@ -898,6 +902,23 @@ QString Data::colorToHTMLColor(const QColor &in_color)
     return in_color.name(QColor::HexRgb);
 }
 
+QString Data::dxccStatusKey(DxccStatus status)
+{
+    FCT_IDENTIFICATION;
+
+    switch ( status )
+    {
+    case DxccStatus::NewEntity: return QStringLiteral("new_entity");
+    case DxccStatus::NewBand: return QStringLiteral("new_band");
+    case DxccStatus::NewMode: return QStringLiteral("new_mode");
+    case DxccStatus::NewBandMode: return QStringLiteral("new_band_and_mode");
+    case DxccStatus::NewSlot: return QStringLiteral("new_slot");
+    case DxccStatus::Worked: return QStringLiteral("worked");
+    case DxccStatus::Confirmed: return QStringLiteral("confirmed");
+    default: return QStringLiteral("unknown");
+    }
+}
+
 QString Data::statusToText(const DxccStatus &status) {
     FCT_IDENTIFICATION;
 
@@ -936,42 +957,6 @@ QString Data::satelliteDxccStatusToText(const DxccStatus &status)
     default:
         return QString();
     }
-}
-
-int Data::getITUZMin()
-{
-    FCT_IDENTIFICATION;
-
-    qCDebug(runtime) << 1;
-
-    return 1;
-}
-
-int Data::getITUZMax()
-{
-    FCT_IDENTIFICATION;
-
-    qCDebug(runtime) << 90;
-
-    return 90;
-}
-
-int Data::getCQZMin()
-{
-    FCT_IDENTIFICATION;
-
-    qCDebug(runtime) << 1;
-
-    return 1;
-}
-
-int Data::getCQZMax()
-{
-    FCT_IDENTIFICATION;
-
-    qCDebug(runtime) << 40;
-
-    return 40;
 }
 
 QString Data::debugFilename()
@@ -1017,16 +1002,15 @@ double Data::MHz2UserFriendlyFreq(double freqMHz,
 
 const QStringList &Data::getContinentList()
 {
-    static const QStringList continents{"AF", "AN", "AS", "EU", "NA", "OC", "SA"};
+    FCT_IDENTIFICATION;
+
+    static const QStringList continents = QSOFieldEnums::choices(QSOFieldEnums::CONTINENT).keys();
     return continents;
 }
 
 QPair<QString, QString> Data::legacyMode(const QString &mode)
 {
     FCT_IDENTIFICATION;
-
-    // used in the case of external programs that generate an invalid ADIF modes.
-    // Database Mode Table cannot be used because these programs have different mode-strings.
 
     qCDebug(function_parameters) << mode;
     return legacyModes.value(mode);
@@ -1096,11 +1080,7 @@ void Data::invalidateDXCCStatusCache(const QSqlRecord &record)
 {
     FCT_IDENTIFICATION;
 
-    const int dxcc = record.value("dxcc").toInt();
-    const int myDXCC = StationProfilesManager::instance()->getCurProfile1().dxcc;
-    dxccStatusCache.invalidate(dxcc, myDXCC);
-    dxccConfirmation.invalidate(dxcc, myDXCC);
-    satelliteDxccStatusCache.remove(QPair<int, int>(dxcc, myDXCC));
+    invalidateSetOfDXCCStatusCache({record.value("dxcc").toUInt()});
 }
 
 void Data::setSatelliteDxccContext(bool satellite)
@@ -1116,13 +1096,39 @@ void Data::invalidateSetOfDXCCStatusCache(const QSet<uint> &entities)
 {
     FCT_IDENTIFICATION;
 
-    int myDXCC = StationProfilesManager::instance()->getCurProfile1().dxcc;
+    if ( entities.isEmpty() )
+        return;
 
-    for ( uint entity : entities )
+    invalidateTerrestrialDXCCStatusCaches(entities);
+    invalidateSatelliteDXCCStatusCache(entities);
+}
+
+void Data::invalidateQSLDXCCStatusCache(const QSet<uint> &entities, const QString &propMode)
+{
+    FCT_IDENTIFICATION;
+
+    if ( propMode.compare(QLatin1String("SAT"), Qt::CaseInsensitive) == 0 )
+        invalidateSatelliteDXCCStatusCache(entities);
+    else
+        invalidateTerrestrialDXCCStatusCaches(entities);
+}
+
+void Data::invalidateTerrestrialDXCCStatusCaches(const QSet<uint> &entities)
+{
+    FCT_IDENTIFICATION;
+
+    dxccStatusCache.invalidateByFirstKey(entities);
+    dxccConfirmation.invalidate(entities);
+}
+
+void Data::invalidateSatelliteDXCCStatusCache(const QSet<uint> &entities)
+{
+    FCT_IDENTIFICATION;
+
+    for ( const QPair<int, int> &key : satelliteDxccStatusCache.keys() )
     {
-        dxccStatusCache.invalidate(entity, myDXCC);
-        dxccConfirmation.invalidate(entity, myDXCC);
-        satelliteDxccStatusCache.remove(QPair<int, int>(entity, myDXCC));
+        if ( entities.contains(static_cast<uint>(key.first)) )
+            satelliteDxccStatusCache.remove(key);
     }
 }
 
@@ -1253,43 +1259,58 @@ void Data::loadPropagationModes()
 {
     FCT_IDENTIFICATION;
 
-    QFile file(":/res/data/propagation_modes.json");
-    file.open(QIODevice::ReadOnly | QIODevice::Text);
-    QByteArray data = file.readAll();
-
-    const QList<QVariant> objects = QJsonDocument::fromJson(data).toVariant().toList();
-
-    for ( const QVariant &object : objects )
-    {
-        const QVariantMap &propagationModeData = object.toMap();
-        const QString &id = propagationModeData.value("id").toString();
-        const QString &name = tr(propagationModeData.value("name").toString().toUtf8().constData());
-        propagationModes.insert(id, name);
-    }
+    propagationModes = QSOFieldEnums::choices(QSOFieldEnums::PROP_MODE);
 }
 
 void Data::loadLegacyModes()
 {
     FCT_IDENTIFICATION;
 
-    // Load conversion table from non-ADIF mode to ADIF mode/submode
-    // used in the case of external programs that generate an invalid ADIF modes.
-    // Database Mode Table cannot be used because these programs have different mode-strings.
-
     QFile file(":/res/data/legacy_modes.json");
-    file.open(QIODevice::ReadOnly | QIODevice::Text);
-    QByteArray data = file.readAll();
-
-    QVariantMap extModes = QJsonDocument::fromJson(data).toVariant().toMap();
-    const QList<QString> keys = extModes.keys();
-
-    for ( const QString &key : keys )
+    if ( !file.open(QIODevice::ReadOnly | QIODevice::Text) )
     {
-        const QVariantMap &legacyModeData = extModes[key].toMap();
-        const QString &mode = legacyModeData.value("mode").toString();
-        const QString &submode = legacyModeData.value("submode").toString();
-        QPair<QString, QString> modes = QPair<QString, QString>(mode, submode);
-        legacyModes.insert(key, modes);
+        qCWarning(runtime) << file.errorString();
+        return;
+    }
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+    if ( error.error != QJsonParseError::NoError || !document.isObject() )
+    {
+        qCWarning(runtime) << "Invalid legacy mode aliases" << error.errorString();
+        return;
+    }
+    // Only nonstandard spellings belong in this resource.
+    const QJsonObject aliases = document.object();
+    for ( QJsonObject::const_iterator alias = aliases.constBegin(); alias != aliases.constEnd(); ++alias )
+    {
+        const QJsonObject pair = alias.value().toObject();
+        legacyModes.insert(alias.key(), qMakePair(pair.value("mode").toString(), pair.value("submode").toString()));
+    }
+
+    // The catalog wins over aliases. Include disabled modes for historical imports.
+    QSqlQuery query;
+    query.setForwardOnly(true);
+    if ( !query.exec("SELECT name, submodes FROM modes") )
+    {
+        qCWarning(runtime) << query.lastError();
+        return;
+    }
+    while ( query.next() )
+    {
+        const QString mode = query.value(0).toString();
+        legacyModes.remove(mode);
+        const QJsonArray submodes = QJsonDocument::fromJson(query.value(1).toByteArray()).array();
+        for ( const QJsonValue &value : submodes )
+        {
+            const QString submode = value.toString();
+            if ( !submode.isEmpty() )
+                legacyModes.insert(submode, qMakePair(mode, submode));
+        }
+    }
+    if ( query.lastError().isValid() )
+    {
+        qCWarning(runtime) << query.lastError();
+        legacyModes.clear();
     }
 }
 

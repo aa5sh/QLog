@@ -9,6 +9,13 @@
 // in kHz
 #define DEDUPLICATION_FREQ_TOLERANCE 5
 
+enum class SpotNoteTarget
+{
+    LOCAL_ONLY = 0,
+    MY_NOTES = 1,
+    COMMENT = 2
+};
+
 class DxSpot
 {
 
@@ -24,13 +31,17 @@ public:
     BandPlan::BandPlanMode bandPlanMode;
     QString spotter;
     QString comment;
+    // Transient Bandmap annotations, independent of the spotter's comment.
+    quint64 localId = 0;
+    QString localNote;
+    SpotNoteTarget localNoteTarget = SpotNoteTarget::LOCAL_ONLY;
     qulonglong dupeCount = 0;
     QString wwffRef;
     QString potaRef;
     QString sotaRef;
     QString iotaRef;
-    DxccEntity dxcc;
-    DxccEntity dxcc_spotter;
+    DxccEntity dxcc{};
+    DxccEntity dxcc_spotter{};
     DxccStatus status;
     bool dxccStatusSatellite;
     bool containsWWFF;

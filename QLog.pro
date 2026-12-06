@@ -10,7 +10,7 @@ greaterThan(QT_MAJOR_VERSION, 5): QT += widgets
 
 TARGET = qlog
 TEMPLATE = app
-VERSION = 0.54.2
+VERSION = 0.55.0
 
 DEFINES += VERSION=\\\"$$VERSION\\\"
 
@@ -147,8 +147,10 @@ SOURCES += \
         data/DxccLogStatusCondition.cpp \
         data/DxServerString.cpp \
         data/Gridsquare.cpp \
+        data/GridStatus.cpp \
         data/HostsPortString.cpp \
         data/MainLayoutProfile.cpp \
+        data/QSOFieldEnums.cpp \
         data/RigProfile.cpp \
         data/RotProfile.cpp \
         data/RotUsrButtonsProfile.cpp \
@@ -170,6 +172,8 @@ SOURCES += \
         models/AwardsTableModel.cpp \
         models/DxccTableModel.cpp \
         models/LogbookModel.cpp \
+        models/QSOValidationChangesModel.cpp \
+        models/QSOValidationModel.cpp \
         models/RigTypeModel.cpp \
         models/RotTypeModel.cpp \
         models/SearchFilterProxyModel.cpp \
@@ -217,7 +221,9 @@ SOURCES += \
         ui/AwardsDialog.cpp \
         ui/DXCCSubmissionDialog.cpp \
         ui/BandmapWidget.cpp \
+        ui/BandmapRuntimeProvider.cpp \
         ui/BandmapGuideDialog.cpp \
+        ui/BandmapSpotNoteDialog.cpp \
         ui/CWConsoleWidget.cpp \
         ui/ChatWidget.cpp \
         ui/ClockWidget.cpp \
@@ -238,6 +244,7 @@ SOURCES += \
         ui/PlatformSettingsDialog.cpp \
         ui/QSLGalleryDialog.cpp \
         ui/QSLPrintLabelDialog.cpp \
+        ui/RigCWSettingsDialog.cpp \
         ui/RigctldAdvancedDialog.cpp \
         ui/ImportDialog.cpp \
         ui/InputPasswordDialog.cpp \
@@ -251,6 +258,7 @@ SOURCES += \
         ui/ModeSelectionController.cpp \
         ui/NewContactWidget.cpp \
         ui/OnlineMapWidget.cpp \
+        ui/HeardMeRuntimeProvider.cpp \
         ui/PaperQSLDialog.cpp \
         ui/ProfileImageWidget.cpp \
         ui/QSLImportStatDialog.cpp \
@@ -258,17 +266,25 @@ SOURCES += \
         ui/QSOFilterDetail.cpp \
         ui/component/QSOFilterDateRangeEdit.cpp \
         ui/QSOFilterDialog.cpp \
+        ui/QSOValidationChangesDialog.cpp \
+        ui/QSOValidationDialog.cpp \
+        ui/QSOValidationInspector.cpp \
+        ui/QSOValidationRulesDialog.cpp \
         ui/QTableQSOView.cpp \
         ui/RigWidget.cpp \
         ui/RotatorWidget.cpp \
         ui/SettingsDialog.cpp \
         ui/ShowUploadDialog.cpp \
         ui/StatisticsWidget.cpp \
+        service/UploadSelection.cpp \
+        service/UploadStatusMonitor.cpp \
+        ui/component/UploadStatusWidget.cpp \
         ui/UploadQSODialog.cpp \
         ui/WebEnginePage.cpp \
         ui/WsjtxFilterDialog.cpp \
         ui/WsjtxWidget.cpp \
         ui/component/BaseDoubleSpinBox.cpp \
+        ui/component/BandmapLabelLayout.cpp \
         ui/component/EditLine.cpp \
         ui/component/DxCommandEdit.cpp \
         ui/component/SuggestionEdit.cpp \
@@ -277,10 +293,26 @@ SOURCES += \
         ui/component/MultilineTextDelegate.cpp \
         ui/component/LogbookFieldComboBox.cpp \
         ui/component/MultiselectCompleter.cpp \
+        ui/component/QSOValidationQueueView.cpp \
+        ui/component/QSOValidationStyle.cpp \
         ui/component/RepeatButton.cpp \
         ui/component/SmartSearchBox.cpp \
         ui/component/SqlHighlighter.cpp \
-        ui/component/SwitchButton.cpp
+        ui/component/SwitchButton.cpp \
+        validationEngine/QSOValidationContext.cpp \
+        validationEngine/QSOValidationEngine.cpp \
+        validationEngine/QSOValidationRegistry.cpp \
+        validationEngine/QSOValidationRule.cpp \
+        validationEngine/QSOValidationTask.cpp \
+        validationEngine/rules/QSODuplicateRule.cpp \
+        validationEngine/rules/QSOEnumValuesRule.cpp \
+        validationEngine/rules/QSOFrequencyRule.cpp \
+        validationEngine/rules/QSOGridsquareRule.cpp \
+        validationEngine/rules/QSOInvalidCharactersRule.cpp \
+        validationEngine/rules/QSOModeSubmodeRule.cpp \
+        validationEngine/rules/QSOSatelliteRule.cpp \
+        validationEngine/rules/QSOStationCallsignRule.cpp \
+        validationEngine/rules/QSOTimeRule.cpp
 
 HEADERS += \
         awards/AwardCanadaAward.h \
@@ -340,6 +372,7 @@ HEADERS += \
         core/QSOFilterDateRange.h \
         core/QuadKeyCache.h \
         core/WsjtxUDPReceiver.h \
+        core/XmlText.h \
         3rdparty/vincentlaucsb/csv-parser/csv.hpp \
         core/debug.h \
         core/EmergencyFrequency.h \
@@ -373,6 +406,7 @@ HEADERS += \
         data/DxccConfirmation.h \
         data/DxccLogStatusCondition.h \
         data/Gridsquare.h \
+        data/GridStatus.h \
         data/HeardMeSpot.h \
         data/HostsPortString.h \
         data/MainLayoutProfile.h \
@@ -380,6 +414,7 @@ HEADERS += \
         data/POTASpot.h \
         data/PskDecode.h \
         data/ProfileManager.h \
+        data/QSOFieldEnums.h \
         data/RigProfile.h \
         data/RotProfile.h \
         data/RotUsrButtonsProfile.h \
@@ -412,6 +447,8 @@ HEADERS += \
         models/AwardsTableModel.h \
         models/DxccTableModel.h \
         models/LogbookModel.h \
+        models/QSOValidationChangesModel.h \
+        models/QSOValidationModel.h \
         models/RigTypeModel.h \
         models/RotTypeModel.h \
         models/SearchFilterProxyModel.h \
@@ -438,6 +475,7 @@ HEADERS += \
         service/GenericCallbook.h \
         service/GenericQSLDownloader.h \
         service/GenericQSOUploader.h \
+        service/NetworkReplyError.h \
         service/QSLManager.h \
         service/QSLManagerSource.h \
         service/cloudlog/Cloudlog.h \
@@ -462,7 +500,9 @@ HEADERS += \
         ui/AwardsDialog.h \
         ui/DXCCSubmissionDialog.h \
         ui/BandmapWidget.h \
+        ui/BandmapRuntimeProvider.h \
         ui/BandmapGuideDialog.h \
+        ui/BandmapSpotNoteDialog.h \
         ui/CWConsoleWidget.h \
         ui/ChatWidget.h \
         ui/ClockWidget.h \
@@ -483,6 +523,7 @@ HEADERS += \
         ui/PlatformSettingsDialog.h \
         ui/QSLGalleryDialog.h \
         ui/QSLPrintLabelDialog.h \
+        ui/RigCWSettingsDialog.h \
         ui/RigctldAdvancedDialog.h \
         ui/ImportDialog.h \
         ui/InputPasswordDialog.h \
@@ -497,6 +538,7 @@ HEADERS += \
         ui/ModeSelectionController.h \
         ui/NewContactWidget.h \
         ui/OnlineMapWidget.h \
+        ui/HeardMeRuntimeProvider.h \
         ui/PaperQSLDialog.h \
         ui/ProfileImageWidget.h \
         ui/QSLImportStatDialog.h \
@@ -504,6 +546,10 @@ HEADERS += \
         ui/QSOFilterDetail.h \
         ui/component/QSOFilterDateRangeEdit.h \
         ui/QSOFilterDialog.h \
+        ui/QSOValidationChangesDialog.h \
+        ui/QSOValidationDialog.h \
+        ui/QSOValidationInspector.h \
+        ui/QSOValidationRulesDialog.h \
         ui/QTableQSOView.h \
         ui/ShowUploadDialog.h \
         ui/SplashScreen.h \
@@ -511,6 +557,9 @@ HEADERS += \
         ui/RotatorWidget.h \
         ui/SettingsDialog.h \
         ui/StatisticsWidget.h \
+        service/UploadSelection.h \
+        service/UploadStatusMonitor.h \
+        ui/component/UploadStatusWidget.h \
         ui/UploadQSODialog.h \
         ui/WebEnginePage.h \
         ui/WsjtxFilterDialog.h \
@@ -518,6 +567,7 @@ HEADERS += \
         i18n/dbstrings.tri \
         i18n/datastrings.tri \
         ui/component/BaseDoubleSpinBox.h \
+        ui/component/BandmapLabelLayout.h \
         ui/component/ButtonStyle.h \
         ui/component/EditLine.h \
         ui/component/DxCommandEdit.h \
@@ -527,12 +577,29 @@ HEADERS += \
         ui/component/MultilineTextDelegate.h \
         ui/component/LogbookFieldComboBox.h \
         ui/component/MultiselectCompleter.h \
+        ui/component/QSOValidationQueueView.h \
+        ui/component/QSOValidationStyle.h \
         ui/component/RepeatButton.h \
         ui/component/ShutdownAwareWidget.h \
         ui/component/SmartSearchBox.h \
         ui/component/SqlHighlighter.h \
         ui/component/StyleItemDelegate.h \
-        ui/component/SwitchButton.h
+        ui/component/SwitchButton.h \
+        validationEngine/QSOValidationContext.h \
+        validationEngine/QSOValidationEngine.h \
+        validationEngine/QSOValidationRegistry.h \
+        validationEngine/QSOValidationRule.h \
+        validationEngine/QSOValidationTask.h \
+        validationEngine/QSOValidationTypes.h \
+        validationEngine/rules/QSODuplicateRule.h \
+        validationEngine/rules/QSOEnumValuesRule.h \
+        validationEngine/rules/QSOFrequencyRule.h \
+        validationEngine/rules/QSOGridsquareRule.h \
+        validationEngine/rules/QSOInvalidCharactersRule.h \
+        validationEngine/rules/QSOModeSubmodeRule.h \
+        validationEngine/rules/QSOSatelliteRule.h \
+        validationEngine/rules/QSOStationCallsignRule.h \
+        validationEngine/rules/QSOTimeRule.h
 
 FORMS += \
         awards/PGAHunterTable.ui \
@@ -550,6 +617,7 @@ FORMS += \
         ui/DXCCSubmissionDialog.ui \
         ui/BandmapWidget.ui \
         ui/BandmapGuideDialog.ui \
+        ui/BandmapSpotNoteDialog.ui \
         ui/CWConsoleWidget.ui \
         ui/ChatWidget.ui \
         ui/ClockWidget.ui \
@@ -569,6 +637,7 @@ FORMS += \
         ui/PlatformSettingsDialog.ui \
         ui/QSLGalleryDialog.ui \
         ui/QSLPrintLabelDialog.ui \
+        ui/RigCWSettingsDialog.ui \
         ui/RigctldAdvancedDialog.ui \
         ui/ImportDialog.ui \
         ui/InputPasswordDialog.ui \
@@ -584,6 +653,14 @@ FORMS += \
         ui/QSODetailDialog.ui \
         ui/QSOFilterDetail.ui \
         ui/QSOFilterDialog.ui \
+        ui/QSOValidationChangesDialog.ui \
+        ui/QSOValidationDialog.ui \
+        ui/QSOValidationFrequencyEditor.ui \
+        ui/QSOValidationInspector.ui \
+        ui/QSOValidationPlainTextEditor.ui \
+        ui/QSOValidationRuleRow.ui \
+        ui/QSOValidationRulesDialog.ui \
+        ui/QSOValidationTextEditor.ui \
         ui/RigWidget.ui \
         ui/RotatorWidget.ui \
         ui/SettingsDialog.ui \
@@ -619,11 +696,8 @@ ICON = res/qlog.icns
 # https://stackoverflow.com/questions/56734224/qmake-and-pkg-config?rq=1
 defineReplace(findPackage) {
     pkg = $${1}Version
-    !defined($$pkg, var) {
-        $$pkg = $$system($$pkgConfigExecutable() --modversion $$1)
-        isEmpty($$pkg): $$pkg = 0
-        cache($$pkg, stash)
-    }
+    $$pkg = $$system($$pkgConfigExecutable() --modversion $$1)
+    isEmpty($$pkg): $$pkg = 0
     return($$eval($$pkg))
 }
 
@@ -768,7 +842,9 @@ win32: {
    QMAKE_TARGET_COMPANY = OK1MLG
    QMAKE_TARGET_DESCRIPTION = Hamradio logging
 
-   LIBS += -lws2_32 -lruntimeobject -lole32 -lshell32 -lpropsys -llibhamlib-4 -lzlib -llibssl -llibcrypto
+   LIBS += -lws2_32 -lruntimeobject -lole32 -lshell32 -lpropsys -llibhamlib-4
+   include(windows-zlib.pri)
+   LIBS += -llibssl -llibcrypto
    equals(QT_MAJOR_VERSION, 6): LIBS += -lqt6keychain
    equals(QT_MAJOR_VERSION, 5): LIBS += -lqt5keychain
 
@@ -782,6 +858,7 @@ DEFINES += HAMLIBVERSION_PATCH=$$HAMLIBVERSION_PATCH
 
 DISTFILES += \
     Changelog \
+    windows-zlib.pri \
     3rdparty/bertoldvdb/zonedetect/LICENSE \
     3rdparty/vincentlaucsb/csv-parser/LICENSE \
     3rdparty/versions.sh \

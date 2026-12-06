@@ -20,17 +20,22 @@ class MainWindow;
 class QLabel;
 class WsjtxUDPReceiver;
 class AdifRecoveryManager;
+class QSOValidationEngine;
+class QSOValidationDialog;
+class UploadStatusMonitor;
+class RuntimeContext;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget* parent = 0);
+    explicit MainWindow(RuntimeContext &runtimeContext, QWidget *parent = nullptr);
     ~MainWindow();
 
     void closeEvent(QCloseEvent* event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
     QList<QAction *> getUserDefinedShortcutActionList();
     QStringList getBuiltInStaticShortcutList() const;
@@ -56,15 +61,17 @@ public slots:
 
 private slots:
     void rigConnect();
-    void updateCWKeyOutputForRigProfile();
+    void updateCWKeyForRigProfile();
     void rotConnect();
     void selectEquipmentProfilesForBand(const QString &bandName);
     void selectEffectiveRotatorProfile(const QString &antennaProfileName);
     void cwKeyerConnect();
-    void cwKeyerConnectProfile(QString, qint32);
+    void cwKeyerConnectProfile(QString, qint32, bool, qint32, qint32);
     void cwKeyerDisconnectProfile(QString);
     void showSettings();
     void showStatistics();
+    void showQSOValidation();
+    void updateQSOValidationStatus();
     void importLog();
     void exportLog();
     void showAwards();
@@ -130,6 +137,10 @@ private:
     bool isFusionStyle;
     ClubLogUploader* clublogRT;
     AdifRecoveryManager* adifRecoveryManager;
+    QSOValidationEngine *validationEngine;
+    QSOValidationDialog *validationDialog = nullptr;
+    bool validationResultsPending = false;
+    UploadStatusMonitor *uploadStatusMonitor;
     WsjtxUDPReceiver* wsjtx;
     QActionGroup *seqGroup;
     QActionGroup *dupeGroup;
@@ -154,7 +165,7 @@ private:
 
     QString stationCallsignStatus(const StationProfile &profile) const;
     void applyRotatorProfile(const QString &profileName, bool connectRotator);
-    qint32 currentRigCWKeyOutput() const;
+    void openCurrentCWKeyer();
 
     void openNonVfoBandmaps(const QList<QPair<QString, QString>> &list);
     void clearNonVfoBandmaps();

@@ -11,6 +11,7 @@
 #include <QStackedWidget>
 #include <QRandomGenerator>
 #include <QTextDocument>
+#include <QTextCursor>
 #include <QSignalBlocker>
 
 #include "rig/Rig.h"
@@ -880,8 +881,8 @@ void NewContactWidget::setMembershipList(const QString &in_callsign,
         return;
 
     memberListHtmlItems.clear();
-    QString memberListToolTip = QString("<qt><b>%1</b><table cellspacing='2' cellpadding='0'>")
-                                .arg(tr("Member").toHtmlEscaped());
+    QString memberListToolTip = QString("<qt><b>%1</b><table cellspacing='0' cellpadding='2'>")
+                                .arg(tr("Memberships").toHtmlEscaped());
 
     QMapIterator<QString, ClubStatusQuery::ClubInfo> clubs(data);
 
@@ -895,12 +896,12 @@ void NewContactWidget::setMembershipList(const QString &in_callsign,
                                  : clubName;
 
         memberListHtmlItems << clubHtml;
-        memberListToolTip += QString("<tr><td>%1</td>").arg(clubHtml);
+        memberListToolTip += QString("<tr><td>%1</td><td align='right' style='padding-left:12px'>").arg(clubHtml);
 
         if ( !clubs.value().membershipID.isEmpty() )
-            memberListToolTip += QString("<td>&nbsp;&nbsp;#%1</td>").arg(clubs.value().membershipID.toHtmlEscaped());
+            memberListToolTip += "#" + clubs.value().membershipID.toHtmlEscaped();
 
-        memberListToolTip += "</tr>";
+        memberListToolTip += "</td></tr>";
 
         if ( clubs.key().toUpper() == "SKCC"
              && uiDynamic->skccEdit->text().isEmpty()
@@ -3512,10 +3513,21 @@ void NewContactWidget::tuneDx(const DxSpot &spot)
     }
 #endif
 
-    // Fix #453
-    // it is necessary to have the sequence of Set Freq and Set Mode.
-    // Otherwise  it may happen that the mode is not set correctly on the Rig
-    ui->freqRXEdit->setValue(frequency);
+    const double previousFrequency = ui->freqRXEdit->value();
+    {
+        // Send one explicit tuning request below, including when the value is unchanged.
+        const QSignalBlocker blocker(ui->freqRXEdit);
+        ui->freqRXEdit->setValue(frequency);
+    }
+    const RigProfile profile = RigProfilesManager::instance()->getCurProfile1();
+    const double ritFreq = ui->freqRXEdit->value();
+    const double vfoFreq = ritFreq - profile.ritOffset;
+    const double xitFreq = vfoFreq + profile.xitOffset;
+    if ( ritFreq != previousFrequency )
+    {
+        __changeFrequency(VFO1, vfoFreq, ritFreq, xitFreq);
+        emit userFrequencyChanged(VFO1, vfoFreq, ritFreq, xitFreq);
+    }
 
     if ( frequency > 0.0 )
     {
@@ -3547,14 +3559,16 @@ void NewContactWidget::tuneDx(const DxSpot &spot)
                 // if rig is connected then FT8 mode is overwrotten by rig
                 // but if the rig is not connected then mode contains a correct
                 // mode
-                rig->setMode("SSB", "USB", true);
+                rig->setFrequencyAndMode(MHz2Hz(vfoFreq), "SSB", "USB", true);
             }
             else
             {
-                rig->setMode(ui->modeEdit->currentText(), ui->submodeEdit->currentText());
+                rig->setFrequencyAndMode(MHz2Hz(vfoFreq), ui->modeEdit->currentText(), ui->submodeEdit->currentText());
             }
             emit userModeChanged(VFO1, QString(), mode, subMode, bandwidthFilter);
         }
+        else if ( ritFreq != previousFrequency )
+            rig->setFrequency(MHz2Hz(vfoFreq));
     }
 
     resetContact();
@@ -3573,6 +3587,43 @@ void NewContactWidget::tuneDx(const DxSpot &spot)
     fillRef(uiDynamic->sotaEdit, spot.sotaRef, [this] { sotaEditFinished(); });
     fillRef(uiDynamic->wwffEdit, spot.wwffRef, [this] { wwffEditFinished(); });
     fillRef(uiDynamic->iotaEdit, spot.iotaRef);
+
+    applySpotText(spot);
+}
+
+void NewContactWidget::applySpotText(const DxSpot &spot)
+{
+    FCT_IDENTIFICATION;
+
+    if ( LogParam::getDXCCopyCommentToQSO() )
+        uiDynamic->commentEdit->setText(spot.comment);
+
+    if ( !spot.localNote.isEmpty() )
+    {
+        if ( spot.localNoteTarget == SpotNoteTarget::MY_NOTES )
+        {
+            const QString notes = ui->noteEdit->toPlainText();
+            if ( notes == spot.localNote || notes.endsWith(QLatin1Char('\n') + spot.localNote) )
+                return;
+
+            QTextCursor cursor = ui->noteEdit->textCursor();
+            cursor.movePosition(QTextCursor::End);
+            if ( !notes.isEmpty() )
+                cursor.insertText(QStringLiteral("\n"));
+            cursor.insertText(spot.localNote);
+        }
+        else if ( spot.localNoteTarget == SpotNoteTarget::COMMENT )
+        {
+            QString note = spot.localNote;
+            note.replace(QLatin1Char('\r'), QLatin1Char(' '));
+            note.replace(QLatin1Char('\n'), QLatin1Char(' '));
+            const QString comment = uiDynamic->commentEdit->text();
+            if ( comment == note || comment.endsWith(QLatin1Char(' ') + note) )
+                return;
+
+            uiDynamic->commentEdit->setText(comment.isEmpty() ? note : comment + QLatin1Char(' ') + note);
+        }
+    }
 }
 
 void NewContactWidget::fillCallsignGrid(const QString &callsign, const QString &grid)
@@ -3726,7 +3777,8 @@ MacroExpander::Context NewContactWidget::getMacroContext() const
         {"my_vucc_grids", getMyVUCC()}, {"tx_pwr", getMyPWR()},
         {"stx_string", getSentExch()}, {"stx", getSentNr()},
         {"gridsquare", getLocator()}, {"mode", getMode()},
-        {"prop_mode", getPropagationMode()}
+        {"prop_mode", getPropagationMode()},
+        {"comment_intl", uiDynamic->commentEdit->text()}, {"notes_intl", ui->noteEdit->toPlainText()}
     };
 }
 
@@ -4545,8 +4597,11 @@ void NewContactWidget::useNearestCallsign()
 {
     FCT_IDENTIFICATION;
 
+    const DxSpot spot = nearestSpot;
     updateTime();
-    changeCallsignManually(ui->nearStationLabel->text());
+    changeCallsignManually(spot.callsign);
+    if ( !spot.callsign.isEmpty() )
+        applySpotText(spot);
     ui->callsignEdit->setFocus();
 }
 

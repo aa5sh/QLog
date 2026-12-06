@@ -15,7 +15,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
 #include <sys/stat.h>
 #endif
 #ifdef Q_OS_UNIX
@@ -117,7 +117,7 @@ bool RuntimeServer::isPrivateDirectory(const QFileInfo &info)
 }
 #endif
 
-bool RuntimeServer::listen(const QString &name)
+bool RuntimeServer::listen(const QString &name, EndpointOwnership ownership)
 {
     FCT_IDENTIFICATION;
     qCDebug(function_parameters) << name;
@@ -129,9 +129,15 @@ bool RuntimeServer::listen(const QString &name)
 
     // Unix keeps Qt's default bind behavior: access options can replace an existing endpoint.
     bool listening = server->listen(endpoint);
-#ifdef Q_OS_LINUX
-    // Other Unix systems can refuse connections even when a live listener's backlog is full.
-    if ( !listening && server->serverError() == QAbstractSocket::AddressInUseError )
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+#ifdef Q_OS_MACOS
+    // A full macOS listen backlog can also produce a refusal. Require an exclusive owner.
+    const bool canRecover = ownership == EndpointOwnership::EXCLUSIVE;
+#else
+    Q_UNUSED(ownership);
+    const bool canRecover = true;
+#endif
+    if ( !listening && canRecover && server->serverError() == QAbstractSocket::AddressInUseError )
     {
         QLocalSocket probe;
         probe.connectToServer(endpoint);
@@ -147,6 +153,8 @@ bool RuntimeServer::listen(const QString &name)
                 listening = server->listen(endpoint);
         }
     }
+#else
+    Q_UNUSED(ownership);
 #endif
     if ( !listening )
     {
@@ -285,11 +293,13 @@ void RuntimeServer::dispatch(QLocalSocket *client, const QByteArray &message)
 
     QStringList sources;
     const QJsonObject parameters = params.toObject();
-    const bool acceptsSources = method == "runtime.get_schema" || method == "runtime.get_context";
+    const bool collectsContext = method == "runtime.get_context";
+    const bool acceptsSources = method == "runtime.get_schema" || collectsContext;
 
     for ( auto parameter = parameters.constBegin(); parameter != parameters.constEnd(); ++parameter )
     {
-        if ( !acceptsSources || parameter.key() != "sources" )
+        if ( !(acceptsSources && parameter.key() == "sources")
+             && !(collectsContext && parameter.key() == "options") )
         {
             sendError(client, id, QStringLiteral("invalid_params"), tr("Unknown method parameter"));
             return;
@@ -315,19 +325,29 @@ void RuntimeServer::dispatch(QLocalSocket *client, const QByteArray &message)
         }
     }
 
+    const QJsonValue options = parameters.value("options");
+    const QJsonObject sourceOptions = options.toObject();
+    if ( !options.isUndefined()
+         && (!options.isObject() || !context.validateSourceOptions(sources, sourceOptions)) )
+    {
+        sendError(client, id, QStringLiteral("invalid_params"), tr("Invalid runtime source options"));
+        return;
+    }
+
     qCDebug(function_parameters) << method.left(128);
 
     if ( method == "system.get_info" )
     {
         const QJsonObject info{{"protocol", 1}, {"application", "QLog"},
-                               {"version", QCoreApplication::applicationVersion()}};
+                               {"version", QCoreApplication::applicationVersion()},
+                               {"source_options", true}};
         sendReply(client, QJsonObject{{"id", id}, {"result", info}});
     }
     else if ( method == "runtime.list_sources" )
         sendReply(client, QJsonObject{{"id", id}, {"result", context.sources()}});
     else if ( method == "runtime.get_schema" )
         sendReply(client, QJsonObject{{"id", id}, {"result", context.schema(sources)}});
-    else if ( method == "runtime.get_context" )
+    else if ( collectsContext )
     {
         const quint64 requestId = ++nextRequestId;
         PendingRequest pending;
@@ -335,7 +355,7 @@ void RuntimeServer::dispatch(QLocalSocket *client, const QByteArray &message)
         pending.id = id;
         // Empty/busy collections may reply synchronously, so register before collecting.
         requests.insert(requestId, pending);
-        context.collect(requestId, 1000, sources);
+        context.collect(requestId, 1000, sources, sourceOptions);
     }
     else
         sendError(client, id, QStringLiteral("method_not_found"), tr("Unknown runtime method"));

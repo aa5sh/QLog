@@ -1,4 +1,5 @@
 #include <QMessageBox>
+#include <algorithm>
 #include <QLabel>
 #include <QColor>
 #include <QSpacerItem>
@@ -45,8 +46,12 @@
 #include "data/RigProfile.h"
 #include "data/RotProfile.h"
 #include "data/BandPlan.h"
+#include "ui/BandmapRuntimeProvider.h"
+#include "ui/HeardMeRuntimeProvider.h"
 #include "ui/DownloadQSLDialog.h"
 #include "ui/UploadQSODialog.h"
+#include "ui/component/UploadStatusWidget.h"
+#include "service/UploadStatusMonitor.h"
 #include "ui/QSLImportStatDialog.h"
 #include "service/lotw/Lotw.h"
 #include "service/pskreporter/PSKReporter.h"
@@ -64,20 +69,25 @@
 #include "ui/QSLGalleryDialog.h"
 #include "ui/QSLPrintLabelDialog.h"
 #include "ui/AdifRecoveryManager.h"
+#include "ui/QSOValidationDialog.h"
+#include "validationEngine/QSOValidationEngine.h"
 #include <QFileDialog>
 #include "ui/QLogFileDialog.h"
 #include <QProcess>
 #include <QThread>
 #include <QTemporaryFile>
+#include <QMouseEvent>
+#include <QKeyEvent>
 
 MODULE_IDENTIFICATION("qlog.ui.mainwindow");
 
-MainWindow::MainWindow(QWidget* parent) :
+MainWindow::MainWindow(RuntimeContext &runtimeContext, QWidget *parent) :
     QMainWindow(parent),
     ui(new Ui::MainWindow),
     stats(new StatisticsWidget),
     clublogRT(new ClubLogUploader(this)),
-    adifRecoveryManager(new AdifRecoveryManager(this))
+    adifRecoveryManager(new AdifRecoveryManager(this)),
+    validationEngine(new QSOValidationEngine(QSqlDatabase::database().databaseName(), this))
 {
     FCT_IDENTIFICATION;
 
@@ -88,6 +98,8 @@ MainWindow::MainWindow(QWidget* parent) :
         });
 
     ui->setupUi(this);
+    registerBandmapRuntimeProvider(runtimeContext, *ui->bandmapWidget);
+    registerHeardMeRuntimeProvider(runtimeContext, *ui->onlineMapWidget);
     ui->rigWidget->setConnectAction(ui->actionConnectRig);
     ui->rotatorWidget->setConnectAction(ui->actionConnectRotator);
     ui->cwconsoleWidget->setConnectAction(ui->actionConnectCWKeyer);
@@ -129,6 +141,7 @@ MainWindow::MainWindow(QWidget* parent) :
     else
     {
         isFusionStyle = true;
+        themeButton->setCursor(Qt::PointingHandCursor);
     }
 
     /* the block below is present because the main window
@@ -167,6 +180,7 @@ MainWindow::MainWindow(QWidget* parent) :
 
     activityButton = new QPushButton("", ui->statusBar);
     activityButton->setFlat(true);
+    activityButton->setCursor(Qt::PointingHandCursor);
     activityButton->setFocusPolicy(Qt::NoFocus);
     activityButton->setObjectName("activityButton");
     QMenu *activityMenu = new QMenu(activityButton);
@@ -184,6 +198,7 @@ MainWindow::MainWindow(QWidget* parent) :
     alertButton = new QPushButton("0", ui->statusBar);
     alertButton->setIcon(QIcon(":/icons/alert.svg"));
     alertButton->setFlat(true);
+    alertButton->setCursor(Qt::PointingHandCursor);
     alertButton->setFocusPolicy(Qt::NoFocus);
     QMenu *menuAlert = new QMenu(this);
     menuAlert->addAction(ui->actionShowAlerts);
@@ -208,13 +223,83 @@ MainWindow::MainWindow(QWidget* parent) :
     ui->statusBar->addWidget(locatorLabel);
     ui->statusBar->addWidget(contestLabel);
     ui->statusBar->addWidget(conditionsLabel);
+    ui->statusBar->addWidget(ui->uploadStatusArea);
 
     ui->backupWarningButton->setIcon(style()->standardIcon(QStyle::SP_MessageBoxWarning));
     ui->backupWarningButton->hide();
+    ui->statusBar->addPermanentWidget(ui->validationProgressBar);
+    ui->validationProgressBar->hide();
+    // QProgressBar's size hint does not account for its formatted status text.
+    const QFontMetrics progressMetrics = ui->validationProgressBar->fontMetrics();
+    int progressWidth = 0;
+    for ( const QString &text : {tr("Check: %p%").replace("%p", "100"), tr("Check finished"), tr("Check failed"), tr("Check stopped")} )
+        progressWidth = qMax(progressWidth, progressMetrics.horizontalAdvance(text));
+    ui->validationProgressBar->setFixedWidth(progressWidth + 2 * progressMetrics.height());
+    ui->validationProgressBar->installEventFilter(this);
+    connect(validationEngine, &QSOValidationEngine::stateChanged, this, &MainWindow::updateQSOValidationStatus);
+    connect(validationEngine, &QSOValidationEngine::resultsChanged, this, [this]()
+    {
+        validationResultsPending = !validationDialog || !validationDialog->isVisible();
+        updateQSOValidationStatus();
+    });
+    connect(validationEngine, &QSOValidationEngine::changesApplied, this, [this](const QVector<QSOValidationChange> &changes)
+    {
+        Data::instance()->clearDXCCStatusCache();
+        QSet<uint> removedEntities;
+        for ( const auto &change : changes )
+            if ( change.duplicateOf )
+                removedEntities.insert(change.before.value("dxcc").toUInt());
+        if ( !removedEntities.isEmpty() )
+            emit ui->logbookWidget->deletedEntities(removedEntities);
+        QHash<qint64, QSet<QString>> notifiedLogs;
+        for ( const auto &change : changes )
+        {
+            if ( !change.duplicateOf )
+            {
+                networknotification.QSOUpdated(change.after);
+                // A manual status correction must not start an upload or replace its chosen status/date.
+                if ( !change.fields.contains("clublog_qso_upload_status")
+                     && (change.fields.contains("station_callsign")
+                         || std::any_of(change.fields.cbegin(), change.fields.cend(), [](const QString &field)
+                         {
+                             return ClubLogUploader::uploadedFields.contains(field);
+                         })) )
+                    clublogRT->replaceQSOImmediately(change.before, change.after);
+                continue;
+            }
+            emit ui->logbookWidget->contactDeleted(change.before);
+            const QString removedStatus = change.before.value("clublog_qso_upload_status").toString();
+            const QString removedCall = clublogRT->generateUploadCallsign(change.before).toUpper();
+            if ( removedStatus.isEmpty() || removedStatus == "N" || notifiedLogs.value(change.duplicateOf).contains(removedCall) )
+                continue;
+            notifiedLogs[change.duplicateOf].insert(removedCall);
+            const QString keptStatus = change.after.value("clublog_qso_upload_status").toString();
+            // Restore a retained uploaded QSO only when both records belong
+            // to the same remote log. Other station logs need a plain deletion.
+            if ( !keptStatus.isEmpty() && keptStatus != "N"
+                 && removedCall == clublogRT->generateUploadCallsign(change.after).toUpper() )
+                clublogRT->replaceQSOImmediately(change.before, change.after);
+            else
+                clublogRT->deleteQSOImmediately(change.before);
+        }
+        ui->logbookWidget->updateTable();
+    });
     ui->statusBar->addPermanentWidget(ui->backupWarningButton);
     ui->statusBar->addPermanentWidget(alertTextButton);
     ui->statusBar->addPermanentWidget(alertButton);
     ui->statusBar->addPermanentWidget(themeButton);
+
+    uploadStatusMonitor = new UploadStatusMonitor(this);
+    uploadStatusMonitor->reloadConfiguration();
+    ui->uploadStatusWidget->setSnapshot(uploadStatusMonitor->snapshot());
+    connect(uploadStatusMonitor, &UploadStatusMonitor::snapshotChanged,
+            ui->uploadStatusWidget, &UploadStatusWidget::setSnapshot);
+    connect(ui->logbookWidget, &LogbookWidget::logbookUpdated,
+            uploadStatusMonitor, &UploadStatusMonitor::requestRefresh);
+    connect(ui->logbookWidget, &LogbookWidget::logbookUpdated,
+            ui->onlineMapWidget, &OnlineMapWidget::refreshGridStatus);
+    connect(this, &MainWindow::importedEntities, uploadStatusMonitor, &UploadStatusMonitor::requestRefresh);
+    connect(this, &MainWindow::settingsChanged, uploadStatusMonitor, &UploadStatusMonitor::reloadConfiguration);
 
     setContestMode(LogParam::getContestID());
 
@@ -248,7 +333,7 @@ MainWindow::MainWindow(QWidget* parent) :
     connect(RigProfilesManager::instance(), &RigProfilesManager::profileChanged,
             ui->rigWidget, &RigWidget::refreshRigProfileCombo);
     connect(RigProfilesManager::instance(), &RigProfilesManager::profileChanged,
-            this, &MainWindow::updateCWKeyOutputForRigProfile);
+            this, &MainWindow::updateCWKeyForRigProfile);
 
     ui->newContactWidget->reportTXBand();
     ui->newContactWidget->reportRXBand();
@@ -266,6 +351,8 @@ MainWindow::MainWindow(QWidget* parent) :
             ui->mapWidget, &MapWidget::stationProfileChanged);
     connect(StationProfilesManager::instance(), &StationProfilesManager::profileChanged,
             ui->onlineMapWidget, &OnlineMapWidget::flyToMyQTH);
+    connect(StationProfilesManager::instance(), &StationProfilesManager::profileChanged,
+            ui->onlineMapWidget, &OnlineMapWidget::refreshGridStatus);
     connect(StationProfilesManager::instance(), &StationProfilesManager::profileChanged,
             ui->chatWidget, &ChatWidget::reloadStationProfile);
     connect(StationProfilesManager::instance(), &StationProfilesManager::profileChanged,
@@ -396,6 +483,7 @@ MainWindow::MainWindow(QWidget* parent) :
     connect(Data::instance(), &Data::satelliteDxccContextChanged, ui->alertsWidget, &AlertWidget::recalculateDxccStatus);
     connect(Data::instance(), &Data::satelliteDxccContextChanged, ui->chatWidget, &ChatWidget::recalculateDxccStatus);
     connect(Data::instance(), &Data::satelliteDxccContextChanged, ui->onlineMapWidget, &OnlineMapWidget::clearHeardMeSpots);
+    connect(Data::instance(), &Data::satelliteDxccContextChanged, ui->onlineMapWidget, &OnlineMapWidget::refreshGridStatus);
     connect(this, &MainWindow::altBackslash, Rig::instance(), &Rig::setPTT);
     connect(this, &MainWindow::manualMode, ui->newContactWidget, &NewContactWidget::setManualMode);
     connect(this, &MainWindow::contestStopped, ui->newContactWidget, &NewContactWidget::stopContest);
@@ -461,8 +549,9 @@ MainWindow::MainWindow(QWidget* parent) :
     connect(ui->newContactWidget, &NewContactWidget::rigProfileChanged, this, &MainWindow::rigConnect);
     connect(ui->newContactWidget, &NewContactWidget::callsignChanged, ui->cwconsoleWidget, &CWConsoleWidget::stopRepeateButtons);
     connect(ui->newContactWidget, &NewContactWidget::contactReset, ui->cwconsoleWidget, &CWConsoleWidget::stopRepeateButtons);
-    const auto setHeardMeCallsign = [pskReporter, rbnNetwork](const QString &callsign)
+    const auto setHeardMeCallsign = [this, pskReporter, rbnNetwork](const QString &callsign)
     {
+        ui->onlineMapWidget->setHeardMeCallsign(callsign);
         pskReporter->setSubscription(callsign);
         rbnNetwork->setCallsign(callsign);
     };
@@ -512,7 +601,6 @@ MainWindow::MainWindow(QWidget* parent) :
         setHeardMeCallsign(visible ? ui->newContactWidget->getMyCallsign()
                                    : QString());
     });
-    connect(pskReporter, &PSKReporter::subscriptionChanged, ui->onlineMapWidget, &OnlineMapWidget::clearHeardMeSpots);
     connect(pskReporter, &PSKReporter::heardMePointRequested, ui->onlineMapWidget, &OnlineMapWidget::addHeardMePoint);
     connect(rbnNetwork, &RBNNetwork::heardMeSpotReceived, ui->onlineMapWidget, &OnlineMapWidget::addHeardMeSpot);
 
@@ -560,6 +648,7 @@ MainWindow::MainWindow(QWidget* parent) :
     connect(ui->actionWipeContact, &QAction::triggered, ui->newContactWidget, &NewContactWidget::resetContact);
     connect(ui->actionSearchCallsign, &QAction::triggered, ui->logbookWidget, &LogbookWidget::focusSearchCallsign);
     connect(ui->actionAddBandmapMark, &QAction::triggered, ui->newContactWidget, &NewContactWidget::markContact);
+    connect(ui->actionEditBandmapSpotNote, &QAction::triggered, ui->bandmapWidget, &BandmapWidget::editNearestSpotNote);
     connect(ui->actionUseNearestCallsign, &QAction::triggered, ui->newContactWidget, &NewContactWidget::useNearestCallsign);
     connect(ui->actionBandSwitchUp, &QAction::triggered, ui->rigWidget, &RigWidget::bandUp);
     connect(ui->actionBandSwitchDown, &QAction::triggered, ui->rigWidget, &RigWidget::bandDown);
@@ -574,6 +663,7 @@ MainWindow::MainWindow(QWidget* parent) :
     // Register aditional action (global shortcuts)
     addAction(ui->actionSearchCallsign);
     addAction(ui->actionAddBandmapMark);
+    addAction(ui->actionEditBandmapSpotNote);
     addAction(ui->actionBandSwitchUp);
     addAction(ui->actionBandSwitchDown);
     addAction(ui->actionUseNearestCallsign);
@@ -760,23 +850,20 @@ void MainWindow::rigConnect()
     }
 }
 
-void MainWindow::updateCWKeyOutputForRigProfile()
+void MainWindow::updateCWKeyForRigProfile()
 {
     FCT_IDENTIFICATION;
 
     if ( ui->actionConnectRig->isChecked()
          || !ui->actionConnectCWKeyer->isChecked() )
     {
-        qCDebug(runtime) << "Skipping CW key output update; rig connected"
+        qCDebug(runtime) << "Skipping CW keyer update; rig connected"
                          << ui->actionConnectRig->isChecked()
                          << "keyer connected" << ui->actionConnectCWKeyer->isChecked();
         return;
     }
 
-    const qint32 output = currentRigCWKeyOutput();
-    qCDebug(runtime) << "Updating connected CW keyer output after rig profile change to"
-                     << CWKey::outputName(CWKey::intToOutputID(output));
-    CWKeyer::instance()->open(output);
+    openCurrentCWKeyer();
 }
 
 void MainWindow::rigErrorHandler(const QString &error, const QString &errorDetail)
@@ -1175,6 +1262,7 @@ void MainWindow::processSpotAlert(SpotAlert alert)
     ui->alertsWidget->addAlert(alert);
     alertButton->setText(QString::number(ui->alertsWidget->alertCount()));
     alertTextButton->setText(alert.ruleNameList.join(", ") + ": " + alert.spot.callsign + ", " + alert.spot.band + ", " + alert.spot.modeGroupString);
+    alertTextButton->setCursor(Qt::PointingHandCursor);
     displayedAlert = alert;
     hasDisplayedAlert = true;
     if (alertTextButtonConn) QObject::disconnect(alertTextButtonConn);
@@ -1200,6 +1288,7 @@ void MainWindow::clearAlertEvent()
          || ( hasDisplayedAlert && !ui->alertsWidget->containsAlert(displayedAlert) ) )
     {
         alertTextButton->setText(" ");
+        alertTextButton->unsetCursor();
         if (alertTextButtonConn) QObject::disconnect(alertTextButtonConn);
         hasDisplayedAlert = false;
     }
@@ -1259,6 +1348,8 @@ void MainWindow::showServiceUpload()
     FCT_IDENTIFICATION;
 
     UploadQSODialog dialog(this);
+    connect(&dialog, &UploadQSODialog::monitoringConfigurationChanged,
+            uploadStatusMonitor, &UploadStatusMonitor::reloadConfiguration);
     dialog.exec();
     ui->logbookWidget->updateTable();
 }
@@ -2300,11 +2391,7 @@ void MainWindow::cwKeyerConnect()
 
     if ( ui->actionConnectCWKeyer->isChecked() )
     {
-        const qint32 output = currentRigCWKeyOutput();
-        qCDebug(runtime) << "Manually opening CW keyer profile"
-                         << CWKeyProfilesManager::instance()->getCurProfile1().profileName
-                         << "with output" << CWKey::outputName(CWKey::intToOutputID(output));
-        CWKeyer::instance()->open(output);
+        openCurrentCWKeyer();
     }
     else
     {
@@ -2315,7 +2402,8 @@ void MainWindow::cwKeyerConnect()
 }
 
 void MainWindow::cwKeyerConnectProfile(QString requestedProfile,
-                                       qint32 cwKeyOutput)
+                                       qint32 cwKeyOutput, bool timingEnabled,
+                                       qint32 leadInMs, qint32 tailMs)
 {
     FCT_IDENTIFICATION;
     qCDebug(function_parameters) << requestedProfile << cwKeyOutput;
@@ -2341,7 +2429,7 @@ void MainWindow::cwKeyerConnectProfile(QString requestedProfile,
     qCDebug(runtime) << "Rig requests opening CW keyer profile" << requestedProfile
                      << "with output"
                      << CWKey::outputName(CWKey::intToOutputID(cwKeyOutput));
-    CWKeyer::instance()->open(cwKeyOutput);
+    CWKeyer::instance()->open(testingProfile, cwKeyOutput, timingEnabled, leadInMs, tailMs);
 }
 
 void MainWindow::cwKeyerDisconnectProfile(QString requestedProfile)
@@ -2375,22 +2463,23 @@ void MainWindow::cwKeyerDisconnectProfile(QString requestedProfile)
     CWKeyer::instance()->close();
 }
 
-qint32 MainWindow::currentRigCWKeyOutput() const
+void MainWindow::openCurrentCWKeyer()
 {
     FCT_IDENTIFICATION;
 
     const RigProfile &rigProfile = RigProfilesManager::instance()->getCurProfile1();
-
-    if ( !rigProfile.profileName.isEmpty() )
-    {
-        qCDebug(runtime) << "Resolved CW key output from selected rig profile"
-                         << rigProfile.profileName << "as"
-                         << CWKey::outputName(CWKey::intToOutputID(rigProfile.cwKeyOutput));
-        return rigProfile.cwKeyOutput;
-    }
-
-    qCDebug(runtime) << "Using default CW key output because no rig profile is selected";
-    return CWKey::CWKEY_OUTPUT_DEFAULT;
+    const CWKeyProfile &keyProfile = CWKeyProfilesManager::instance()->getCurProfile1();
+    const qint32 output = rigProfile.profileName.isEmpty() ? CWKey::CWKEY_OUTPUT_DEFAULT
+                                                         : rigProfile.cwKeyOutput;
+    const bool useRigTiming = !rigProfile.profileName.isEmpty()
+                             && !keyProfile.profileName.isEmpty()
+                             && rigProfile.assignedCWKey == keyProfile.profileName;
+    qCDebug(runtime) << "Opening CW keyer profile" << keyProfile.profileName
+                     << "with output" << CWKey::outputName(CWKey::intToOutputID(output))
+                     << "using timing from rig profile" << useRigTiming;
+    CWKeyer::instance()->open(keyProfile, output, useRigTiming && rigProfile.cwPTTTimingEnabled,
+                             rigProfile.cwPTTLeadInMs.isNull() ? -1 : rigProfile.cwPTTLeadInMs.toInt(),
+                             rigProfile.cwPTTTailMs.isNull() ? -1 : rigProfile.cwPTTTailMs.toInt());
 }
 
 void MainWindow::updateBackupStatus()
@@ -2684,6 +2773,9 @@ MainWindow::~MainWindow()
 {
     FCT_IDENTIFICATION;
 
+    ui->validationProgressBar->removeEventFilter(this);
+    validationEngine->shutdown();
+
     //saveEquipmentConnOptions();
 
     // These singletons live on worker threads. Disconnect them before shutdown
@@ -2701,4 +2793,62 @@ MainWindow::~MainWindow()
     QSqlDatabase::database().close();
 
     delete ui;
+}
+
+
+void MainWindow::showQSOValidation()
+{
+    FCT_IDENTIFICATION;
+    if ( !validationDialog )
+    {
+        validationDialog = new QSOValidationDialog(validationEngine, this);
+        connect(validationDialog, &QDialog::finished, this, &MainWindow::updateQSOValidationStatus);
+    }
+    validationResultsPending = false;
+    validationDialog->show();
+    validationDialog->raise();
+    validationDialog->activateWindow();
+    updateQSOValidationStatus();
+}
+
+void MainWindow::updateQSOValidationStatus()
+{
+    FCT_IDENTIFICATION;
+    const bool background = !validationDialog || !validationDialog->isVisible();
+    ui->validationProgressBar->setVisible(background && (validationEngine->isChecking() || validationResultsPending));
+    if ( validationEngine->isChecking() )
+    {
+        const qint64 total = validationEngine->totalCount();
+        ui->validationProgressBar->setRange(0, total > 0 ? 1000 : 0);
+        if ( total > 0 )
+            ui->validationProgressBar->setValue(static_cast<int>(validationEngine->checkedCount() * 1000 / total));
+        ui->validationProgressBar->setFormat(tr("Check: %p%"));
+    }
+    else
+    {
+        ui->validationProgressBar->setRange(0, 1000);
+        ui->validationProgressBar->setValue(1000);
+        ui->validationProgressBar->setFormat(!validationEngine->results().error.isEmpty() ? tr("Check failed")
+            : validationEngine->results().cancelled ? tr("Check stopped") : tr("Check finished"));
+    }
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    FCT_IDENTIFICATION;
+    if ( watched == ui->validationProgressBar )
+    {
+        const bool clicked = event->type() == QEvent::MouseButtonRelease
+            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton;
+        const bool activated = event->type() == QEvent::KeyPress
+            && (static_cast<QKeyEvent *>(event)->key() == Qt::Key_Return
+                || static_cast<QKeyEvent *>(event)->key() == Qt::Key_Enter
+                || static_cast<QKeyEvent *>(event)->key() == Qt::Key_Space);
+        if ( clicked || activated )
+        {
+            showQSOValidation();
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }

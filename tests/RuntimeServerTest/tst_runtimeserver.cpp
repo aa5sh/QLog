@@ -91,6 +91,7 @@ private slots:
     void schemaAndFreshSnapshots();
     void sourceCatalogDoesNotReadValues();
     void selectedSourcesSkipOtherWorkers();
+    void sourceOptionsReachTheOwnerThread();
     void invalidRequests_data();
     void invalidRequests();
     void boundarySizedFrameIsAccepted();
@@ -361,6 +362,63 @@ void RuntimeServerTest::selectedSourcesSkipOtherWorkers()
     QVERIFY(both.value("issues").toObject().isEmpty());
 }
 
+void RuntimeServerTest::sourceOptionsReachTheOwnerThread()
+{
+    QObject *owner = new QObject;
+    RuntimeProvider *provider = new RuntimeProvider(owner);
+    QVERIFY(provider->addObject("worker_snapshot", "Worker snapshot",
+                                [owner](const QJsonObject &options) -> QJsonValue
+    {
+        if ( QThread::currentThread() != owner->thread() )
+            return QJsonValue();
+        return options;
+    }));
+    RuntimeServerWorker worker(owner);
+    RuntimeServerFixture fixture;
+    QVERIFY(fixture.started);
+    QVERIFY(fixture.context.addProvider("worker", "Test source worker", provider,
+                                        [](const QJsonObject &options)
+    {
+        return options.size() == 1 && !options.value("label").toString().isEmpty();
+    }));
+    worker.start();
+
+    QLocalSocket client;
+    client.connectToServer(fixture.endpoint);
+    QVERIFY(client.waitForConnected(1000));
+    client.write("{\"id\":1,\"method\":\"system.get_info\"}\n");
+    QVERIFY(readReply(client).value("result").toObject().value("source_options").toBool());
+
+    const QList<QByteArray> invalidParams = {
+        "{\"sources\":[\"worker\"],\"options\":[]}",
+        "{\"sources\":[\"worker\"],\"options\":{\"worker\":null}}",
+        "{\"sources\":[\"worker\"],\"options\":{\"worker\":{\"label\":7}}}",
+        "{\"sources\":[\"worker\"],\"options\":{\"missing\":{\"label\":\"test\"}}}",
+        "{\"sources\":[\"sample\"],\"options\":{\"worker\":{\"label\":\"test\"}}}",
+        "{\"sources\":[\"sample\"],\"options\":{\"sample\":{\"label\":\"test\"}}}",
+        "{\"options\":{\"worker\":{\"label\":\"test\"}}}",
+    };
+    for ( const QByteArray &params : invalidParams )
+    {
+        client.write("{\"id\":2,\"method\":\"runtime.get_context\",\"params\":" + params + "}\n");
+        QCOMPARE(readReply(client).value("error").toObject().value("code").toString(),
+                 QString("invalid_params"));
+    }
+
+    client.write("{\"id\":3,\"method\":\"runtime.get_context\",\"params\":{"
+                 "\"sources\":[\"worker\"],\"options\":{\"worker\":{\"label\":\"test\"}}}}\n");
+    const QJsonObject selected = readReply(client).value("result").toObject();
+    QVERIFY(selected.value("issues").toObject().isEmpty());
+    QCOMPARE(selected.value("values").toObject(),
+             QJsonObject({{"worker_snapshot", QJsonObject{{"label", "test"}}}}));
+    QCOMPARE(fixture.reads, 0);
+
+    client.write("{\"id\":4,\"method\":\"runtime.get_context\"}\n");
+    const QJsonObject unfiltered = readReply(client).value("result").toObject();
+    QCOMPARE(unfiltered.value("values").toObject(),
+             QJsonObject({{"worker_snapshot", QJsonObject()}, {"sample_value", 42}}));
+}
+
 void RuntimeServerTest::invalidRequests_data()
 {
     QTest::addColumn<QByteArray>("request");
@@ -578,8 +636,8 @@ void RuntimeServerTest::listenFailurePreservesExistingServer()
 
 void RuntimeServerTest::staleEndpointIsRecovered()
 {
-#ifndef Q_OS_LINUX
-    QSKIP("Automatic stale socket recovery is Linux-specific");
+#if !defined(Q_OS_LINUX) && !defined(Q_OS_MACOS)
+    QSKIP("Automatic stale socket recovery is supported on Linux and macOS");
 #else
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -593,7 +651,14 @@ void RuntimeServerTest::staleEndpointIsRecovered()
     QVERIFY(QFile::exists(endpoint));
     RuntimeContext context;
     RuntimeServer server(context);
+#ifdef Q_OS_MACOS
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(".*Cannot listen on runtime endpoint.*"));
+    QVERIFY(!server.listen(endpoint));
+    QVERIFY(QFile::exists(endpoint));
+    QVERIFY(server.listen(endpoint, RuntimeServer::EndpointOwnership::EXCLUSIVE));
+#else
     QVERIFY(server.listen(endpoint));
+#endif
     QLocalSocket client;
     client.connectToServer(endpoint);
     QVERIFY(client.waitForConnected(1000));
@@ -612,7 +677,7 @@ void RuntimeServerTest::listeningEndpointIsPreserved()
     RuntimeContext context;
     RuntimeServer other(context);
     QTest::ignoreMessage(QtWarningMsg, QRegularExpression(".*Cannot listen on runtime endpoint.*"));
-    QVERIFY(!other.listen(fixture.endpoint));
+    QVERIFY(!other.listen(fixture.endpoint, RuntimeServer::EndpointOwnership::EXCLUSIVE));
     QLocalSocket client;
     client.connectToServer(fixture.endpoint);
     QVERIFY(client.waitForConnected(1000));
@@ -637,7 +702,7 @@ void RuntimeServerTest::regularFileIsPreserved()
     RuntimeContext context;
     RuntimeServer server(context);
     QTest::ignoreMessage(QtWarningMsg, QRegularExpression(".*Cannot listen on runtime endpoint.*"));
-    QVERIFY(!server.listen(endpoint));
+    QVERIFY(!server.listen(endpoint, RuntimeServer::EndpointOwnership::EXCLUSIVE));
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), QByteArray("keep"));
 #endif

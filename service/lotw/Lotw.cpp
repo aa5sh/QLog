@@ -20,6 +20,7 @@
 #include "core/CredentialStore.h"
 #include "core/LogParam.h"
 #include "data/Data.h"
+#include "service/NetworkReplyError.h"
 
 MODULE_IDENTIFICATION("qlog.service.lotw.lotw");
 
@@ -438,9 +439,10 @@ void LotwUploader::abortRequest()
     process->deleteLater();
 }
 
-LotwQSLDownloader::LotwQSLDownloader(QObject *parent) :
+LotwQSLDownloader::LotwQSLDownloader(const QString &username, QObject *parent) :
     GenericQSLDownloader(parent),
     LotwBase(),
+    downloadUsername(username),
     currentReply(nullptr),
     qsoSince(false),
     continueOnCallsignError(false),
@@ -566,8 +568,8 @@ void LotwQSLDownloader::processReply(QNetworkReply *reply)
          || replyStatusCode < 200
          || replyStatusCode >= 300 )
     {
-        qCInfo(runtime) << "LotW error" << reply->errorString();
-        qCDebug(runtime) << "HTTP Status Code" << replyStatusCode;
+        const QString error = formatNetworkReplyError(reply, replyStatusCode);
+        qCInfo(runtime) << "LoTW QSL download error" << error;
 
         if ( reply->error() == QNetworkReply::OperationCanceledError )
         {
@@ -578,13 +580,13 @@ void LotwQSLDownloader::processReply(QNetworkReply *reply)
                   || replyStatusCode >= 500
                   || (replyStatusCode >= 200 && replyStatusCode < 300) )
         {
-            if ( scheduleRetry(reply, reply->errorString()) )
+            if ( scheduleRetry(reply, error) )
                 return;
 
-            skip(reply->errorString());
+            skip(error);
         }
         else
-            fail(reply->errorString());
+            fail(error);
         return;
     }
 
@@ -736,12 +738,18 @@ void LotwQSLDownloader::get(const QList<QPair<QString, QString>> &params)
 {
     FCT_IDENTIFICATION;
 
-    const QString &username = getUsername();
-    const QString &password = getPasswd();
+    const QString password = getPassword(SECURE_STORAGE_KEY, downloadUsername);
+
+    // The credential store can deliver a pending cancellation while reading the password.
+    if ( aborted )
+    {
+        emit receiveQSLFailed(tr("QSL download canceled"), downloadStat);
+        return;
+    }
 
     QUrlQuery query;
     query.setQueryItems(params);
-    query.addQueryItem("login", username.toUtf8().toPercentEncoding());
+    query.addQueryItem("login", downloadUsername.toUtf8().toPercentEncoding());
     query.addQueryItem("password", password.toUtf8().toPercentEncoding());
 
     QUrl url(ADIF_API);
@@ -931,10 +939,10 @@ void LotwDXCCCreditDownloader::processReply(QNetworkReply *reply)
          || replyStatusCode < 200
          || replyStatusCode >= 300 )
     {
-        qCInfo(runtime) << "LoTW DXCC credit download error" << reply->errorString();
-        qCDebug(runtime) << "HTTP Status Code" << replyStatusCode;
+        const QString error = formatNetworkReplyError(reply, replyStatusCode);
+        qCInfo(runtime) << "LoTW DXCC credit download error" << error;
         if ( reply->error() != QNetworkReply::OperationCanceledError )
-            fail(reply->errorString());
+            fail(error);
         else
             reply->deleteLater();
         return;

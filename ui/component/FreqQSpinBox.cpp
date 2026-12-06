@@ -17,11 +17,14 @@
 
 MODULE_IDENTIFICATION("qlog.ui.component.freqqspinbox");
 
-FreqQSpinBox::FreqQSpinBox(QWidget *parent) :
+FreqQSpinBox::FreqQSpinBox(QWidget *parent, bool loadBandList) :
     BaseDoubleSpinBox(parent),
     selectionModeEnabled(true)
 {
-    loadBands();
+    FCT_IDENTIFICATION;
+
+    if ( loadBandList )
+        loadBands();
 
     debounceTimer.setSingleShot(true);
     connect(&debounceTimer, &QTimer::timeout,
@@ -147,6 +150,8 @@ bool FreqQSpinBox::setBand(const QString &newBandName)
 
 void FreqQSpinBox::setValue(double newValue)
 {
+    FCT_IDENTIFICATION;
+
     if ( bandIndex >= 0 )
     {
         bandIndex = -1;
@@ -158,6 +163,10 @@ void FreqQSpinBox::setValue(double newValue)
         lastFrequency = newValue;
 
     QDoubleSpinBox::setValue(newValue);
+
+    // Programmatic updates may block valueChanged, including our internal styling slot.
+    if ( signalsBlocked() )
+        updateOutOfBandState();
 }
 
 bool FreqQSpinBox::hasBand() const

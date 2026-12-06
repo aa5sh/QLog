@@ -13,6 +13,7 @@
 #include "ui_QSOFilterRule.h"
 #include "core/debug.h"
 #include "data/Data.h"
+#include "data/QSOFieldEnums.h"
 #include "core/QSOFilterManager.h"
 #include "ui/component/LogbookFieldComboBox.h"
 #include "ui/component/QSOFilterDateRangeEdit.h"
@@ -38,6 +39,7 @@ QSOFilterDetail::QSOFilterDetail(const QString &filterName, QWidget *parent, boo
     FCT_IDENTIFICATION;
 
     ui->setupUi(this);
+    ui->parameterTitleLabel->hide();
     ui->conditionsWidget->installEventFilter(this);
     ui->parameterButtonBox->hide();
     ui->periodErrorLabel->hide();
@@ -62,9 +64,16 @@ QSOFilterDetail::QSOFilterDetail(const QString &filterName, QWidget *parent, boo
 QSOFilterDetail::QSOFilterDetail(const QSOFilter &filter, QWidget *parent)
     : QSOFilterDetail(QString(), parent)
 {
+    FCT_IDENTIFICATION;
+
     parametersOnly = true;
     filterName = filter.filterName;
     setWindowTitle(tr("Filter Parameters: %1").arg(filterName));
+    ui->parameterTitleLabel->setText(windowTitle());
+    ui->parameterTitleLabel->show();
+    setProperty("parameterPopup", true);
+    // Reapply the Designer stylesheet after selecting the popup presentation.
+    setStyleSheet(styleSheet());
     ui->filterNameLabel->hide();
     ui->filterLineEdit->hide();
     ui->matchingCombo->hide();
@@ -79,7 +88,12 @@ QSOFilterDetail::QSOFilterDetail(const QSOFilter &filter, QWidget *parent)
         loadFilter(QSOFilterManager::instance()->getFilter(filterName));
     });
     loadFilter(filter);
-    setWindowFlags(Qt::Popup);
+    setWindowFlags(Qt::Popup | Qt::FramelessWindowHint);
+    setAttribute(Qt::WA_TranslucentBackground);
+#ifdef Q_OS_WIN
+    // Limit transparency along the native popup edge to the rounded corners.
+    ui->outerLayout->setContentsMargins(0, 0, 0, 0);
+#endif
     adjustSize();
 }
 
@@ -167,17 +181,16 @@ void QSOFilterDetail::addCondition(int fieldIdx, int operatorId, QString value)
         }
         ruleUi.valueDateTimeEdit->setDateTime(dateTime.toUTC());
     }
-    const auto *data = Data::instance();
-    populateComboBox(ruleUi.qslSentCombo, data->qslSentEnum, value);
-    populateComboBox(ruleUi.qslSentViaCombo, data->qslSentViaEnum, value);
-    populateComboBox(ruleUi.qslRcvdCombo, data->qslRcvdEnum, value);
-    populateComboBox(ruleUi.uploadStatusCombo, data->uploadStatusEnum, value);
-    populateComboBox(ruleUi.antPathCombo, data->antPathEnum, value);
-    populateComboBox(ruleUi.boolCombo, data->boolEnum, value);
-    populateComboBox(ruleUi.qsoCompleteCombo, data->qsoCompleteEnum, value);
-    populateComboBox(ruleUi.downloadStatusCombo, data->downloadStatusEnum, value);
-    populateComboBox(ruleUi.morseKeyTypeCombo, data->morseKeyTypeEnum, value);
-    populateComboBox(ruleUi.eqslAgCombo, data->eqslAgEnum, value);
+    populateComboBox(ruleUi.qslSentCombo, QSOFieldEnums::choices(QSOFieldEnums::QSL_SENT), value);
+    populateComboBox(ruleUi.qslSentViaCombo, QSOFieldEnums::choices(QSOFieldEnums::QSL_VIA, true), value);
+    populateComboBox(ruleUi.qslRcvdCombo, QSOFieldEnums::choices(QSOFieldEnums::QSL_RCVD), value);
+    populateComboBox(ruleUi.uploadStatusCombo, QSOFieldEnums::choices(QSOFieldEnums::UPLOAD_STATUS, true), value);
+    populateComboBox(ruleUi.antPathCombo, QSOFieldEnums::choices(QSOFieldEnums::ANT_PATH, true), value);
+    populateComboBox(ruleUi.boolCombo, QSOFieldEnums::choices(QSOFieldEnums::BOOLEAN, true), value);
+    populateComboBox(ruleUi.qsoCompleteCombo, QSOFieldEnums::choices(QSOFieldEnums::QSO_COMPLETE, true), value);
+    populateComboBox(ruleUi.downloadStatusCombo, QSOFieldEnums::choices(QSOFieldEnums::DOWNLOAD_STATUS, true), value);
+    populateComboBox(ruleUi.morseKeyTypeCombo, QSOFieldEnums::choices(QSOFieldEnums::MORSE_KEY_TYPE, true), value);
+    populateComboBox(ruleUi.eqslAgCombo, QSOFieldEnums::choices(QSOFieldEnums::EQSL_AG, true), value);
     auto *rangeEditor = new QSOFilterDateRangeEdit(value, stacked);
     stacked->addWidget(rangeEditor);
 

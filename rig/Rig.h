@@ -32,6 +32,9 @@ public:
     struct Status
     {
         QString profile;
+        bool cwPTTTimingEnabled = false;
+        QVariant cwPTTLeadInMs;
+        QVariant cwPTTTailMs;
         QString backend;
         QString modelName;
         double freq = 0.0;
@@ -108,6 +111,7 @@ public slots:
     void setSplit(bool);
     void setRawMode(const QString &rawMode);
     void setMode(const QString &, const QString &, bool = false);
+    void setFrequencyAndMode(double, const QString &, const QString &, bool = false);
     void setPTT(bool);
     void setKeySpeed(qint16 wpm);
     void syncKeySpeed(qint16 wpm);
@@ -126,7 +130,7 @@ signals:
     void ritChanged(VFOID, double);
     void xitChanged(VFOID, double);
     void pttChanged(VFOID, bool);
-    void rigCWKeyOpenRequest(QString, qint32);
+    void rigCWKeyOpenRequest(QString, qint32, bool, qint32, qint32);
     void rigCWKeyCloseRequest(QString);
     void rigDisconnected();
     void rigConnected();
@@ -144,6 +148,7 @@ private slots:
     void setSplitImpl(bool);
     void setRawModeImpl(const QString&);
     void setModeImpl(const QString &, const QString &, bool);
+    void setFrequencyAndModeImpl(double, const QString &, const QString &, bool);
     void setPTTImpl(bool);
     void setKeySpeedImpl(qint16 wpm);
     void syncKeySpeedImpl(qint16 wpm);

@@ -14,8 +14,12 @@
         <file>sql/contests.sql</file>
         <file>sql/migration_002.sql</file>
         <file>data/sat_modes.json</file>
-        <file>qlog_screen.png</file>
         <file>map/onlinemap.html</file>
+        <file>map/maidenhead.js</file>
+        <file>map/L.Terminator.js</file>
+        <file>map/heatmap.js</file>
+        <file>map/leaflet-heatmap.js</file>
+        <file alias="map/third-party-licenses.txt">../LICENSE.MIT</file>
         <file>sql/migration_003.sql</file>
         <file>sql/migration_004.sql</file>
         <file>sql/migration_005.sql</file>
@@ -59,5 +63,7 @@
         <file>sql/migration_042.sql</file>
         <file>sql/migration_043.sql</file>
         <file>sql/migration_044.sql</file>
+        <file>sql/migration_045.sql</file>
+        <file>qlog_splash.png</file>
     </qresource>
 </RCC>

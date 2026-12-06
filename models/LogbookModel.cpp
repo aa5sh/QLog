@@ -6,6 +6,9 @@
 #include "data/BandPlan.h"
 
 #include <QIcon>
+#include <QGuiApplication>
+#include <QFontMetrics>
+#include <QPalette>
 #include <QVariantMap>
 
 LogbookModel::LogbookModel(QObject* parent, QSqlDatabase db)
@@ -175,77 +178,87 @@ QVariant LogbookModel::data(const QModelIndex &index, int role) const
     if ( role == Qt::ToolTipRole && index.column() == COLUMN_CALL )
     {
         const int row = index.row();
-        const auto qslStatus = [this, row](ColumnID column)
+        const auto fieldText = [this, row](ColumnID column)
         {
-            const bool confirmed = QSqlTableModel::data(this->index(row, column),
-                                                        Qt::DisplayRole).toString() == "Y";
-
-            return QStringLiteral("  <td style='color:#ababab; font-size:20px'>%1</td>")
-                    .arg(confirmed ? QStringLiteral("&#10003;") : QStringLiteral("&#10005;"));
+            return QSqlTableModel::data(this->index(row, column), Qt::DisplayRole).toString();
         };
-        const QString flag = Data::instance()->dxccFlag(QSqlTableModel::data(this->index(index.row(), COLUMN_DXCC), Qt::DisplayRole).toInt());
-        const QString flagHtml = flag.isEmpty()
-                                 ? QString()
-                                 : QString("<img src=':/flags/64/%1.png'>").arg(flag);
+        const QPalette palette = QGuiApplication::palette();
+        const QColor foreground = palette.color(QPalette::Text);
+        const QColor background = palette.color(QPalette::Base);
+        const QString secondaryColor = QColor((foreground.red() * 3 + background.red()) / 4,
+                                              (foreground.green() * 3 + background.green()) / 4,
+                                              (foreground.blue() * 3 + background.blue()) / 4).name();
+        const QString confirmedColor = background.lightness() < 128
+                                       ? QStringLiteral("#4ade80") : QStringLiteral("green");
+        const auto qslStatus = [&fieldText, &confirmedColor, &secondaryColor](ColumnID column)
+        {
+            const bool confirmed = fieldText(column) == "Y";
+            return QString("<td align='center'><font color='%1'>%2</font></td>")
+                    .arg(confirmed ? confirmedColor : secondaryColor,
+                         confirmed ? QStringLiteral("<b>&#10003;</b>") : QStringLiteral("&#8212;"));
+        };
+        const QString flag = Data::instance()->dxccFlag(fieldText(COLUMN_DXCC).toInt());
+        const QString country = fieldText(COLUMN_COUNTRY);
+        QString countryText = QCoreApplication::translate("DBStrings", country.toUtf8().constData());
+        const QString grid = fieldText(COLUMN_GRID);
+        if ( !grid.isEmpty() )
+            countryText += " (" + grid + ')';
+        const int width = QFontMetrics(QGuiApplication::font()).averageCharWidth() * 38;
+        QString tooltip = QString("<table width='%1' cellspacing='0' cellpadding='4'>"
+                                  "<tr><td colspan='4'><table cellspacing='0' cellpadding='0'><tr>").arg(width);
+        if ( !flag.isEmpty() )
+            tooltip += QString("<td valign='top' style='padding-right:10px'><img width='32' src=':/flags/64/%1.png'></td>")
+                       .arg(flag.toHtmlEscaped());
+        tooltip += "<td><big><b>" + fieldText(COLUMN_CALL).toHtmlEscaped() + "</b></big><br/>"
+                   + "<font color='" + secondaryColor + "'>" + countryText.toHtmlEscaped()
+                   + "</font></td></tr></table></td></tr>";
 
-        return flagHtml +
-               "<h2>" + QSqlTableModel::data(index, Qt::DisplayRole).toString() + "</h2>   " +
-               "<table>" +
-                " <tr>" +
-                "   <td><b>" + tr("Country") + ": </b></td>" +
-                "   <td>" + QCoreApplication::translate("DBStrings", QSqlTableModel::data(this->index(index.row(), COLUMN_COUNTRY), Qt::DisplayRole).toString().toUtf8().constData()) + "</td>" +
-                " </tr>" +
-               " <tr>" +
-               "   <td><b>" + tr("Band") + ": </b></td>" +
-               "   <td>" + QSqlTableModel::data(this->index(index.row(), COLUMN_BAND), Qt::DisplayRole).toString() + "</td>" +
-               " </tr>" +
-               " <tr>" +
-                "   <td><b>" + tr("Mode") + ": </b></td>" +
-                "   <td>" + QSqlTableModel::data(this->index(index.row(), COLUMN_MODE), Qt::DisplayRole).toString() + "</td>" +
-                " </tr>" +
-                " <tr>" +
-                "   <td><b>" + tr("RST Sent") + ": </b></td>" +
-                "   <td>" + QSqlTableModel::data(this->index(index.row(), COLUMN_RST_SENT), Qt::DisplayRole).toString() + "</td>" +
-                " </tr>" +
-                " <tr>" +
-                "   <td><b>" + tr("RST Rcvd") + ": </b></td>" +
-                "   <td>" + QSqlTableModel::data(this->index(index.row(), COLUMN_RST_RCVD), Qt::DisplayRole).toString() + "</td>" +
-                " </tr>" +
-                " <tr>" +
-                "   <td><b>" + tr("Gridsquare") + ": </b></td>" +
-                "   <td>" + QSqlTableModel::data(this->index(index.row(), COLUMN_GRID), Qt::DisplayRole).toString() + "</td>" +
-                " </tr>" +
-                " <tr>" +
-                "   <td><b>" + tr("QSL Message") + ": </b></td>" +
-                "   <td>" + QSqlTableModel::data(this->index(index.row(), COLUMN_QSLMSG), Qt::DisplayRole).toString() + "</td>" +
-                " </tr>" +
-                " <tr>" +
-                "   <td><b>" + tr("Comment") + ": </b></td>" +
-                "   <td>" + QSqlTableModel::data(this->index(index.row(), COLUMN_COMMENT_INTL), Qt::DisplayRole).toString() + "</td>" +
-                " </tr>" +
-                " <tr>" +
-                "   <td><b>" + tr("Notes") + ": </b></td>" +
-                "   <td>" + QSqlTableModel::data(this->index(index.row(), COLUMN_NOTES_INTL), Qt::DisplayRole).toString() + "</td>" +
-                " </tr>" +
-               "</table>" +
-               "<br>" +
-               "<table>" +
-               "  <tr> " +
-               "  <th></th><th>" + tr("Paper") + "</th><th>" + tr("LoTW") +"</th><th>" + tr("eQSL") +"</th>" +
-               "  </tr>" +
-               "  <tr> " +
-               "  <td><b>" + tr("QSL Received") + "</b></td>" +
-               qslStatus(COLUMN_QSL_RCVD) +
-               qslStatus(COLUMN_LOTW_RCVD) +
-               qslStatus(COLUMN_EQSL_QSL_RCVD) +
-                "  </tr> " +
-                "  <tr> " +
-                "  <td><b>" + tr("QSL Sent") + "</b></td>" +
-                qslStatus(COLUMN_QSL_SENT) +
-                qslStatus(COLUMN_LOTW_SENT) +
-                qslStatus(COLUMN_EQSL_QSL_SENT) +
-                "  </tr> " +
-               "</table>";
+        QStringList bandMode;
+        const QString band = fieldText(COLUMN_BAND);
+        const QString mode = fieldText(COLUMN_MODE);
+        if ( !band.isEmpty() )
+            bandMode.append(band.toHtmlEscaped());
+        if ( !mode.isEmpty() )
+            bandMode.append(mode.toHtmlEscaped());
+        tooltip += "<tr><td colspan='4'><b>" + bandMode.join(QStringLiteral(" &middot; "))
+                   + "</b></td></tr>";
+        tooltip += "<tr><td colspan='2'><font color='" + secondaryColor + "'>"
+                   + tr("RST Sent").toHtmlEscaped() + "</font>&nbsp;&nbsp;<b>"
+                   + fieldText(COLUMN_RST_SENT).toHtmlEscaped() + "</b></td>"
+                   + "<td colspan='2' align='right'><font color='" + secondaryColor + "'>"
+                   + tr("RST Rcvd").toHtmlEscaped() + "</font>&nbsp;&nbsp;<b>"
+                   + fieldText(COLUMN_RST_RCVD).toHtmlEscaped() + "</b></td></tr>"
+                   + "<tr><td colspan='4'><hr/></td></tr>"
+                   + "<tr><td></td><th>" + tr("Paper").toHtmlEscaped() + "</th><th>"
+                   + tr("LoTW").toHtmlEscaped() + "</th><th>" + tr("eQSL").toHtmlEscaped() + "</th></tr>"
+                   + "<tr><td>" + tr("QSL Received").toHtmlEscaped() + "</td>"
+                   + qslStatus(COLUMN_QSL_RCVD) + qslStatus(COLUMN_LOTW_RCVD) + qslStatus(COLUMN_EQSL_QSL_RCVD)
+                   + "</tr><tr><td>" + tr("QSL Sent").toHtmlEscaped() + "</td>"
+                   + qslStatus(COLUMN_QSL_SENT) + qslStatus(COLUMN_LOTW_SENT) + qslStatus(COLUMN_EQSL_QSL_SENT)
+                   + "</tr>";
+
+        bool hasTextSection = false;
+        const auto appendText = [&tooltip, &fieldText, &secondaryColor, &hasTextSection](ColumnID column, const QString &title)
+        {
+            const QString text = fieldText(column);
+            if ( text.trimmed().isEmpty() )
+                return;
+
+            if ( !hasTextSection )
+            {
+                tooltip += "<tr><td colspan='4'><hr/></td></tr>";
+                hasTextSection = true;
+            }
+            QString escaped = text.toHtmlEscaped();
+            escaped.replace("\r\n", "\n");
+            escaped.replace('\n', "<br/>");
+            tooltip += "<tr><td colspan='4'><font color='" + secondaryColor + "'><b>"
+                       + title.toHtmlEscaped() + "</b></font><br/>" + escaped + "</td></tr>";
+        };
+        appendText(COLUMN_QSLMSG, tr("QSL Message"));
+        appendText(COLUMN_COMMENT_INTL, tr("Comment"));
+        appendText(COLUMN_NOTES_INTL, tr("Notes"));
+        return tooltip + "</table>";
     }
     else if ( role == Qt::ToolTipRole && (index.column() == COLUMN_FIELDS
                                           || index.column() == COLUMN_NOTES
@@ -619,53 +632,26 @@ bool LogbookModel::setData(const QModelIndex &index, const QVariant &value, int 
         }
 
         case COLUMN_SOTA_REF:
-        {
-            SOTAEntity sotaInfo = Data::instance()->lookupSOTA(value.toString());
-            if ( sotaInfo.summitCode.toUpper() == value.toString().toUpper()
-                 && !sotaInfo.summitName.isEmpty() )
-            {
-                depend_update_result = QSqlTableModel::setData(this->index(index.row(), COLUMN_ALTITUDE), sotaInfo.altm, role); // clazy:exclude=skipped-base-method
-            }
-            else
-            {
-                depend_update_result = QSqlTableModel::setData(this->index(index.row(), COLUMN_ALTITUDE), QVariant(), role); // clazy:exclude=skipped-base-method
-            }
-            break;
-        }
-
         case COLUMN_MY_SOTA_REF:
         {
-            SOTAEntity sotaInfo = Data::instance()->lookupSOTA(value.toString());
-            if ( sotaInfo.summitCode.toUpper() == value.toString().toUpper()
-                 && !sotaInfo.summitName.isEmpty() )
-            {
-                depend_update_result = QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_ALTITUDE), sotaInfo.altm, role); // clazy:exclude=skipped-base-method
-            }
-            else
-            {
-                depend_update_result = QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_ALTITUDE), QVariant(), role); // clazy:exclude=skipped-base-method
-            }
+            const SOTAEntity summit = Data::instance()->lookupSOTA(value.toString());
+            const ColumnID altitude = index.column() == COLUMN_SOTA_REF ? COLUMN_ALTITUDE : COLUMN_MY_ALTITUDE;
+            depend_update_result = QSqlTableModel::setData(this->index(index.row(), altitude), summit.altitudeFor(value.toString()), role); // clazy:exclude=skipped-base-method
             break;
         }
         case COLUMN_STATION_CALLSIGN:
+        case COLUMN_OPERATOR:
         {
-            DxccEntity dxccEntity = Data::instance()->lookupDxcc(value.toString().toUpper());
-
-            if ( dxccEntity.dxcc )
+            const QString station = QSqlTableModel::data(this->index(index.row(), COLUMN_STATION_CALLSIGN)).toString();
+            const QString operatorCall = QSqlTableModel::data(this->index(index.row(), COLUMN_OPERATOR)).toString();
+            const QString oldCall = Data::stationCallsign(station, operatorCall);
+            const QString newCall = Data::stationCallsign(index.column() == COLUMN_STATION_CALLSIGN ? value.toString() : station,
+                                                         index.column() == COLUMN_OPERATOR ? value.toString() : operatorCall);
+            if ( oldCall != newCall )
             {
-                depend_update_result = QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_DXCC), dxccEntity.dxcc, role); // clazy:exclude=skipped-base-method
-                depend_update_result = depend_update_result && QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_ITU_ZONE), dxccEntity.ituz, role); // clazy:exclude=skipped-base-method
-                depend_update_result = depend_update_result && QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_CQ_ZONE), dxccEntity.cqz, role); // clazy:exclude=skipped-base-method
-                depend_update_result = depend_update_result && QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_COUNTRY_INTL), dxccEntity.country, role); // clazy:exclude=skipped-base-method
-                depend_update_result = depend_update_result && QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_COUNTRY), Data::removeAccents(dxccEntity.country), role); // clazy:exclude=skipped-base-method
-            }
-            else
-            {
-                depend_update_result = QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_COUNTRY), QVariant(QString()),role); // clazy:exclude=skipped-base-method
-                depend_update_result = depend_update_result && QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_CQ_ZONE), QVariant(QString()),role); // clazy:exclude=skipped-base-method
-                depend_update_result = depend_update_result && QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_ITU_ZONE), QVariant(QString()),role); // clazy:exclude=skipped-base-method
-                depend_update_result = depend_update_result && QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_DXCC), QVariant(QString()),role); // clazy:exclude=skipped-base-method
-                depend_update_result = depend_update_result && QSqlTableModel::setData(this->index(index.row(), COLUMN_MY_COUNTRY_INTL), QVariant(QString()),role); // clazy:exclude=skipped-base-method
+                const QVariantMap fields = Data::stationFields(Data::instance()->lookupDxcc(newCall));
+                for ( QVariantMap::const_iterator field = fields.constBegin(); field != fields.constEnd() && depend_update_result; ++field )
+                    depend_update_result = QSqlTableModel::setData(this->index(index.row(), fieldIndex(field.key())), field.value(), role);
             }
             break;
         }
@@ -703,6 +689,7 @@ bool LogbookModel::setData(const QModelIndex &index, const QVariant &value, int 
             case COLUMN_MY_GRIDSQUARE_EXT:
             case COLUMN_GRID_EXT:
             case COLUMN_STATION_CALLSIGN:
+            case COLUMN_OPERATOR:
                 main_update_result = QSqlTableModel::setData(index, ( !value.toString().isEmpty() ) ? value.toString().toUpper()
                                                                                                     : QVariant(), role);
                 break;

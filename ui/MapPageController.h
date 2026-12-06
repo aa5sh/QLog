@@ -10,6 +10,7 @@
 #include <QVariant>
 #include <QWebChannel>
 
+#include "core/IBPBeacon.h"
 #include "ui/MapLayer.h"
 
 class WebEnginePage;
@@ -88,13 +89,12 @@ public:
 
     void attach(QWebEngineView *view,
                 MapLayer::Layers layers);
+    bool isLoaded() const { return pageLoaded; }
 
     void setDarkTheme(bool isDark);
     void setStaticMapTime(const QDateTime &dateTime);
 
     void drawPoints(const QList<MapPoint> &points);
-    void drawPointsBusy(const QList<MapPoint> &points,
-                        const QString &text);
     void drawPointsAndShortPathsBusy(const QList<MapPoint> &points,
                                      const QList<MapPath> &paths,
                                      const QString &text);
@@ -105,8 +105,6 @@ public:
     void drawPath(const QList<MapCoordinate> &points);
     void clearPath();
     void drawShortPaths(const QList<MapPath> &paths);
-    void drawShortPathsBusy(const QList<MapPath> &paths,
-                            const QString &text);
     void drawAntPath(const MapCoordinate &from,
                      double azimuth,
                      double antAngle);
@@ -122,8 +120,8 @@ public:
 
     void setAuroraData(const QList<MapHeatPoint> &points);
     void drawMuf(const QList<MapPoint> &points);
+    void setIbpBeacons(const QList<IBPBeacon::Station> &beacons);
     void setCurrentBand(const QString &band);
-    void setHeardMeMode(const QString &mode);
 
     void addWsjtxSpot(const MapPoint &point,
                       const QString &id,
@@ -131,14 +129,7 @@ public:
                       const QString &textColor,
                       bool halo);
     void clearWsjtxSpots(const QString &id);
-    void clearHeardMeSpots();
-    void addHeardMePoint(const MapPoint &point,
-                         qint32 report,
-                         const QString &band,
-                         const QString &displayGroup,
-                         const QString &color,
-                         double opacity,
-                         bool halo);
+    void drawHeardMePoints(const QJsonArray &points);
 
 signals:
     void loaded();
@@ -170,9 +161,8 @@ private:
     static QJsonArray stringArray(const QStringList &strings);
     static QJsonArray heatPointsArray(const QList<MapHeatPoint> &points);
     static QJsonArray ibpBandsArray();
-    static QJsonArray ibpBeaconsArray();
+    static QJsonArray ibpBeaconsArray(const QList<IBPBeacon::Station> &beacons);
 
-    QString generateIbpDataJS();
     QString generateLayerControlJS(MapLayer::Layers layers);
     void restoreLayerControlStates();
     void connectWebChannel();
