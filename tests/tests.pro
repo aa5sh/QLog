@@ -1,7 +1,11 @@
 TEMPLATE = subdirs
 CONFIG += ordered
-SUBDIRS += CallsignTest \
+SUBDIRS += CWKeyTimingTest \
+           UploadStatusMonitorTest \
+           UploadSelectionTest \
+           CallsignTest \
            AdiFormatTest \
+           ClubLogUploaderTest \
            AdiImportBenchmark \
            AdxFormatTest \
            AdifRecoveryTest \
@@ -14,12 +18,14 @@ SUBDIRS += CallsignTest \
            LOVDatabaseTest \
            DxccConfirmationTest \
            DxccLogStatusTest \
+           EQSLUploaderTest \
            FileCompressorTest \
            CabrilloFormatTest \
            FreqQSpinBoxTest \
            GridsquareTest \
            BandPlanTest \
            BandmapGuideTest \
+           BandmapLabelLayoutTest \
            AlertEvaluatorTest \
            DxServerStringTest \
            HostsPortStringTest \
@@ -32,6 +38,7 @@ SUBDIRS += CallsignTest \
            StationProfileTest \
            QSOFilterManagerTest \
            QSOFilterDetailTest \
+           QSOValidationTest \
            RigctldManagerTest \
            RigReportingTest \
            RotatorReportingTest \

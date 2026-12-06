@@ -5,6 +5,11 @@
 #include <QActionGroup>
 #include <QAbstractItemView>
 #include <QToolTip>
+#include <QCursor>
+#include <QPersistentModelIndex>
+#include <QScrollBar>
+#include <QPainter>
+#include <QStyle>
 
 #ifdef Q_OS_WIN
 #include <Ws2tcpip.h>
@@ -16,6 +21,7 @@
 #include <netinet/tcp.h>
 #endif
 #include <QMenu>
+#include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
 
@@ -29,6 +35,7 @@
 #include "data/WWVSpot.h"
 #include "data/ToAllSpot.h"
 #include "ui/ColumnSettingDialog.h"
+#include "ui/component/StyleItemDelegate.h"
 #include "core/CredentialStore.h"
 #include "ui/InputPasswordDialog.h"
 #include "ui/SpotCommentDialog.h"
@@ -44,6 +51,45 @@
 #define RECONNECT_TIMEOUT 10000
 
 MODULE_IDENTIFICATION("qlog.ui.dxwidget");
+
+class DxSpotDelegate : public HoverRowDelegate<>
+{
+public:
+    explicit DxSpotDelegate(QTableView *table) : HoverRowDelegate<>(table) {}
+
+    void shiftStripePattern(int rows)
+    {
+        if ( rows % 2 )
+            invertStripes = !invertStripes;
+    }
+
+    void resetStripePattern()
+    {
+        invertStripes = false;
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        if ( !invertStripes )
+        {
+            HoverRowDelegate<>::paint(painter, option, index);
+            return;
+        }
+
+        QStyleOptionViewItem adjusted(option);
+        adjusted.features ^= QStyleOptionViewItem::Alternate;
+        // QTableView paints the row background before calling the delegate.
+        painter->fillRect(adjusted.rect, adjusted.palette.brush(
+            adjusted.features.testFlag(QStyleOptionViewItem::Alternate) ? QPalette::AlternateBase : QPalette::Base));
+        QStyle *style = adjusted.widget ? adjusted.widget->style() : QApplication::style();
+        style->drawPrimitive(QStyle::PE_PanelItemViewRow, &adjusted, painter, adjusted.widget);
+        HoverRowDelegate<>::paint(painter, adjusted, index);
+    }
+
+private:
+    bool invertStripes = false;
+};
 
 QString dxClusterDefaultUsername()
 {
@@ -631,6 +677,10 @@ DxWidget::DxWidget(QWidget *parent) :
     separator->setSeparator(true);
 
     ui->dxTable->setModel(dxTableProxyModel);
+    DxSpotDelegate *dxDelegate = new DxSpotDelegate(ui->dxTable);
+    ui->dxTable->setItemDelegate(dxDelegate);
+    connect(dxTableProxyModel, &QAbstractItemModel::modelReset, dxDelegate, &DxSpotDelegate::resetStripePattern);
+    ui->dxTable->installEventFilter(this);
     ui->dxTable->addAction(ui->actionFilter);
     ui->dxTable->addAction(ui->actionSearch);
     ui->dxTable->addAction(ui->actionDisplayedColumns);
@@ -690,6 +740,7 @@ DxWidget::DxWidget(QWidget *parent) :
     mainWidgetMenu->addAction(ui->actionDeleteServer);
     mainWidgetMenu->addAction(ui->actionForgetPassword);
     mainWidgetMenu->addAction(ui->actionSpotComment);
+    mainWidgetMenu->addAction(ui->actionCommentTakeover);
     mainWidgetMenu->addSeparator();
     mainWidgetMenu->addAction(ui->actionConnectOnStartup);
     QMenu *trendContinentMenu = new QMenu(tr("My Continent"), mainWidgetMenu);
@@ -730,6 +781,7 @@ DxWidget::DxWidget(QWidget *parent) :
     restoreWidgetSetting();
 
     ui->actionConnectOnStartup->setChecked(getAutoconnectServer());
+    ui->actionCommentTakeover->setChecked(LogParam::getDXCCopyCommentToQSO());
     ui->actionKeepSpots->setChecked(getKeepQSOs());
     dxTableProxyModel->setSearchSkippedCols(dxcListHiddenCols());
 }
@@ -1298,7 +1350,7 @@ void DxWidget::receive()
                 //14045.6 K5UV         6-Dec-2023 1359Z CWops CWT Contest             <VE4DL>
                 const QDateTime &dateTime = QDateTime::fromString(SHDXFormatMatch.captured(3) +
                                                                   " " +
-                                                                  SHDXFormatMatch.captured(4), "d-MMM-yyyy hhmmZ");
+                                                                  SHDXFormatMatch.captured(4), "d-MMM-yyyy hhmmt");
                 processDxSpot(SHDXFormatMatch.captured(6),   //spotter
                               SHDXFormatMatch.captured(1),   //freq
                               SHDXFormatMatch.captured(2),   //call
@@ -1616,6 +1668,15 @@ void DxWidget::actionSpotComment()
     dialog.exec();
 }
 
+void DxWidget::actionCommentTakeover(bool enabled)
+{
+    FCT_IDENTIFICATION;
+    qCDebug(function_parameters) << enabled;
+
+    if ( !LogParam::setDXCCopyCommentToQSO(enabled) )
+        ui->actionCommentTakeover->setChecked(LogParam::getDXCCopyCommentToQSO());
+}
+
 bool DxWidget::hasCurrentQSO() const
 {
     FCT_IDENTIFICATION;
@@ -1656,6 +1717,13 @@ void DxWidget::updateSpotAction()
 bool DxWidget::eventFilter(QObject *object, QEvent *event)
 {
     FCT_IDENTIFICATION;
+
+    if ( object == ui->dxTable && event->type() == QEvent::Leave )
+    {
+        static_cast<DxSpotDelegate *>(ui->dxTable->itemDelegate())->resetStripePattern();
+        ui->dxTable->scrollToTop();
+        ui->dxTable->viewport()->update();
+    }
 
     if ( (object == ui->serverSelect || object == ui->serverSelect->popup())
          && event->type() == QEvent::KeyPress )
@@ -2165,8 +2233,27 @@ void DxWidget::processDxSpot(const QString &spotter,
          && Data::instance()->matchesDxccLogStatus(spot, logStatusFilter)
         )
     {
+        QPersistentModelIndex hoveredSpot;
+        int hoveredTop = 0;
+        if ( ui->dxTable->viewport()->underMouse() )
+        {
+            hoveredSpot = ui->dxTable->indexAt(ui->dxTable->viewport()->mapFromGlobal(QCursor::pos()));
+            hoveredTop = ui->dxTable->visualRect(hoveredSpot).top();
+        }
+        const int hoveredRow = hoveredSpot.row();
+
         if ( dxTableModel->addEntry(spot, deduplicateSpots, deduplicatetime, deduplicatefreq) )
+        {
+            if ( hoveredSpot.isValid() )
+            {
+                static_cast<DxSpotDelegate *>(ui->dxTable->itemDelegate())->shiftStripePattern(hoveredSpot.row() - hoveredRow);
+                // Preserve the spot's pixel position, including partially visible rows.
+                const int scrollDelta = ui->dxTable->visualRect(hoveredSpot).top() - hoveredTop;
+                QScrollBar *scrollBar = ui->dxTable->verticalScrollBar();
+                scrollBar->setValue(scrollBar->value() + scrollDelta);
+            }
             emit newFilteredSpot(spot);
+        }
     }
 }
 
@@ -2295,11 +2382,17 @@ void DxWidget::potaRefFromComment(DxSpot &spot) const
          || flagA2Code == "wales")
         flagA2Code = "GB";
 
-    QRegularExpression potaCountryRE(QString("(?:^|\\s)(%0)-(\\d{1,5})(?:\\s|@|$)").arg(flagA2Code),
-                                     QRegularExpression::CaseInsensitiveOption);
+    static QHash<QString, QRegularExpression> countryExpressions;
+    QHash<QString, QRegularExpression>::iterator countryExpression = countryExpressions.find(flagA2Code);
+    if ( countryExpression == countryExpressions.end() )
+    {
+        countryExpression = countryExpressions.insert(flagA2Code,
+                                                      QRegularExpression(QStringLiteral("(?:^|\\s)(%0)-(\\d{1,5})(?:\\s|@|$)").arg(flagA2Code),
+                                                      QRegularExpression::CaseInsensitiveOption));
+    }
 
     spot.potaRef = refFromComment(spot.comment, spot.containsPOTA,
-                                  potaCountryRE, QStringLiteral("POTA_alternative"), 4);
+                                  countryExpression.value(), QStringLiteral("POTA_alternative"), 4);
     if ( !spot.containsPOTA )
     {
         Callsign dxSpotCallsign(spot.callsign);
@@ -2341,10 +2434,17 @@ void DxWidget::iotaRefFromComment(DxSpot &spot) const
     if ( spot.dxcc.cont.isEmpty() )
         return;
 
-    QRegularExpression iotaRegEx(QString("(?:^|\\s)(%0)[- ]?(\\d{1,3})(?:\\s|$)").arg(spot.dxcc.cont),
-                                 QRegularExpression::CaseInsensitiveOption);
+    static QHash<QString, QRegularExpression> continentExpressions;
+    QHash<QString, QRegularExpression>::iterator continentExpression = continentExpressions.find(spot.dxcc.cont);
+    if ( continentExpression == continentExpressions.end() )
+    {
+        continentExpression = continentExpressions.insert(spot.dxcc.cont,
+                                                          QRegularExpression(QStringLiteral("(?:^|\\s)(%0)[- ]?(\\d{1,3})(?:\\s|$)").arg(spot.dxcc.cont),
+                                                          QRegularExpression::CaseInsensitiveOption));
+    }
+
     spot.iotaRef = refFromComment(spot.comment, spot.containsIOTA,
-                                  iotaRegEx, QStringLiteral("IOTA"), 3);
+                                  continentExpression.value(), QStringLiteral("IOTA"), 3);
 }
 
 void DxWidget::splitFreqFromComment(DxSpot &spot) const

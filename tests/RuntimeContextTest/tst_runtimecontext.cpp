@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QJsonArray>
 #include <QThread>
 #include <limits>
 #include <stdexcept>
@@ -37,6 +38,7 @@ private slots:
     void initTestCase();
     void init();
     void rigSchemaAndSnapshot();
+    void rigCWTiming();
     void disconnectedRigDoesNotExposeOldValues();
     void invalidFrequencyIsUnavailable();
     void simplexTxFrequencyWithoutCatOffsets();
@@ -56,6 +58,7 @@ private slots:
     void activityStateReadFromAnotherThread();
     void readsInOwnerThread();
     void addingFieldUsesSameCollectionPath();
+    void objectFieldPreservesStructure();
     void fieldWithoutDescriptionCannotBeRegistered();
     void registeredFieldsCannotChange();
     void readsAllFieldsBeforeQueuedMutation();
@@ -479,7 +482,7 @@ void RuntimeContextTest::rigSchemaAndSnapshot()
     RuntimeContext context;
     QVERIFY(context.addProvider("provider", "Test source provider", provider));
     const QJsonObject fields = context.schema().value("fields").toObject();
-    QCOMPARE(fields.size(), 17);
+    QCOMPARE(fields.size(), 20);
     for ( const QJsonValue &field : fields )
     {
         const QJsonObject metadata = field.toObject();
@@ -1014,6 +1017,31 @@ void RuntimeContextTest::addingFieldUsesSameCollectionPath()
              .value("future_field").toInt(), 1);
 }
 
+void RuntimeContextTest::objectFieldPreservesStructure()
+{
+    QObject owner;
+    RuntimeProvider *provider = new RuntimeProvider(&owner);
+    const QJsonObject expected{{"band", "20m"},
+                               {"spots", QJsonArray{QJsonObject{{"callsign", "OK1AAA"},
+                                                                {"frequency_mhz", 14.025}}}},
+                               {"truncated", false}};
+    QVERIFY(provider->addObject("bandmap_snapshot", "Current Band Map snapshot",
+                                [&expected]() { return QJsonValue(expected); }));
+
+    RuntimeContext context;
+    QVERIFY(context.addProvider("bandmap", "Current Band Map", provider));
+    const QJsonObject metadata = context.schema({"bandmap"}).value("fields").toObject()
+                                 .value("bandmap_snapshot").toObject();
+    QCOMPARE(metadata.value("type").toString(), QString("object"));
+
+    QSignalSpy ready(&context, &RuntimeContext::contextReady);
+    context.collect(1, 1000, {"bandmap"});
+    QTRY_COMPARE(ready.count(), 1);
+    const QJsonObject result = ready.first().at(1).toJsonObject();
+    QCOMPARE(result.value("values").toObject().value("bandmap_snapshot").toObject(), expected);
+    QVERIFY(result.value("issues").toObject().isEmpty());
+}
+
 void RuntimeContextTest::fieldWithoutDescriptionCannotBeRegistered()
 {
     QObject owner;
@@ -1271,9 +1299,10 @@ void RuntimeContextTest::duplicateFieldsAreRejected()
     auto second = createRigRuntimeProvider(&owner, status);
     RuntimeContext context;
     QVERIFY(context.addProvider("first", "Test source first", first));
+    const QJsonObject schemaBefore = context.schema();
     QTest::ignoreMessage(QtWarningMsg, QRegularExpression(".*Duplicate runtime field.*"));
     QVERIFY(!context.addProvider("second", "Test source second", second));
-    QCOMPARE(context.schema().value("fields").toObject().size(), 17);
+    QCOMPARE(context.schema(), schemaBefore);
 }
 
 void RuntimeContextTest::overlappingRequestIsBusy()
@@ -1400,3 +1429,45 @@ void RuntimeContextTest::selectionCanBeRequestedFromAnotherThread()
 QTEST_GUILESS_MAIN(RuntimeContextTest)
 
 #include "tst_runtimecontext.moc"
+
+void RuntimeContextTest::rigCWTiming()
+{
+    QObject owner;
+    Rig::Status status;
+    RuntimeProvider *provider = createRigRuntimeProvider(&owner, status);
+    RuntimeContext context;
+    QVERIFY(context.addProvider("rig", "Radio", provider));
+    QSignalSpy ready(&context, &RuntimeContext::contextReady);
+    context.collect(1);
+    QTRY_COMPARE(ready.count(), 1);
+    QJsonObject values = ready.last().at(1).toJsonObject().value("values").toObject();
+    QVERIFY(values.value("rig_cw_ptt_timing_enabled").isNull());
+    QVERIFY(values.value("rig_cw_ptt_lead_in").isNull());
+    QVERIFY(values.value("rig_cw_ptt_tail").isNull());
+    status.isConnected = true;
+    status.cwPTTTimingEnabled = true;
+    status.cwPTTLeadInMs = 0;
+    status.cwPTTTailMs = 0;
+    context.collect(2);
+    QTRY_COMPARE(ready.count(), 2);
+    values = ready.last().at(1).toJsonObject().value("values").toObject();
+    QCOMPARE(values.value("rig_cw_ptt_timing_enabled"), QJsonValue(true));
+    QCOMPARE(values.value("rig_cw_ptt_lead_in"), QJsonValue(0));
+    status.cwPTTLeadInMs = 100;
+    status.cwPTTTailMs = 50;
+    context.collect(3);
+    QTRY_COMPARE(ready.count(), 3);
+    values = ready.last().at(1).toJsonObject().value("values").toObject();
+    QCOMPARE(values.value("rig_cw_ptt_timing_enabled"), QJsonValue(true));
+    QCOMPARE(values.value("rig_cw_ptt_lead_in"), QJsonValue(100));
+    QCOMPARE(values.value("rig_cw_ptt_tail"), QJsonValue(50));
+    status.cwPTTTimingEnabled = false;
+    status.cwPTTLeadInMs = QVariant();
+    status.cwPTTTailMs = QVariant();
+    context.collect(4);
+    QTRY_COMPARE(ready.count(), 4);
+    values = ready.last().at(1).toJsonObject().value("values").toObject();
+    QCOMPARE(values.value("rig_cw_ptt_timing_enabled"), QJsonValue(false));
+    QVERIFY(values.value("rig_cw_ptt_lead_in").isNull());
+    QVERIFY(values.value("rig_cw_ptt_tail").isNull());
+}

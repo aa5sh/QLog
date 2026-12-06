@@ -14,6 +14,7 @@
 struct AdifRecoveryConfig;
 struct AdifRecoveryState;
 struct BackupConfig;
+enum class SpotNoteTarget;
 
 class LogParam : public QObject
 {
@@ -21,6 +22,9 @@ class LogParam : public QObject
 public:
     explicit LogParam(QObject *parent = nullptr);
     static void clearCache();
+
+    static bool qsoValidationRuleEnabled(const QString &id, bool defaultValue);
+    static bool setQSOValidationRuleEnabled(const QString &id, bool enabled);
 
     /*********
      * LOV
@@ -103,6 +107,8 @@ public:
      * Bandmap
      *********/
     static QStringList bandmapsWidgets();
+    static SpotNoteTarget getBandmapNoteTarget();
+    static bool setBandmapNoteTarget(SpotNoteTarget target);
     static void removeBandmapWidgetGroup(const QString &group);
     static double getBandmapScrollFreq(const QString& widgetID, const QString &bandName);
     static bool setBandmapScrollFreq(const QString& widgetID, const QString &bandName, double scroll);
@@ -143,6 +149,8 @@ public:
      * UploadQSO Dialog
      *******************/
     static QString getUploadQSOLastCall();
+    static bool getUploadMonitorConfig(QVariantMap &config);
+    static bool setUploadMonitorConfig(const QVariantMap &config);
     static void setUploadQSOLastCall(const QString &call);
     static bool getUploadeqslQSLComment();
     static void setUploadeqslQSLComment(const bool state);
@@ -191,22 +199,18 @@ public:
      *********************/
     static bool getDownloadQSLServiceState(const QString& name);
     static void setDownloadQSLServiceState(const QString& name, bool state);
-    static QDate getDownloadQSLServiceLastDate(const QString& name);
     static void setDownloadQSLServiceLastDate(const QString& name, const QDate &date);
     static bool getDownloadQSLServiceLastQSOQSL(const QString& name);
     static void setDownloadQSLServiceLastQSOQSL(const QString& name, bool state);
-    static QDate getDownloadQSLLoTWLastDate(const QString &call, bool qslSince);
-    static void setDownloadQSLLoTWLastDate(const QString &call, bool qslSince, const QDate &date);
+    static QDate getDownloadQSLLoTWLastDate(const QString &username, const QString &call, bool qslSince);
+    static void setDownloadQSLLoTWLastDate(const QString &username, const QString &call,
+                                          bool qslSince, const QDate &date);
     static bool hasDownloadQSLLoTWLastCall();
     static QString getDownloadQSLLoTWLastCall();
     static void setDownloadQSLLoTWLastCall(const QString &call);
-    static QDate getDownloadQSLeQSLLastDate(const QString &username,
-                                            const QString &profile,
-                                            bool qslSince);
-    static void setDownloadQSLeQSLLastDate(const QString &username,
-                                           const QString &profile,
-                                           bool qslSince,
-                                           const QDate &date);
+    static QDate getDownloadQSLeQSLStartDate(const QString &username, const QString &profile, bool qslSince);
+    static void setDownloadQSLeQSLStartDate(const QString &username, const QString &profile,
+                                           bool qslSince, const QDate &date);
     static QString getDownloadQSLeQSLLastProfile();
     static void setDownloadQSLeQSLLastProfile(const QString &profile);
 
@@ -482,6 +486,8 @@ public:
     static QStringList getDXCSpotCommentTemplateHistory();
     static bool setDXCSpotCommentTemplateHistory(const QStringList &history);
     static bool setDXCSpotCommentTemplate(const QString &text);
+    static bool getDXCCopyCommentToQSO();
+    static bool setDXCCopyCommentToQSO(bool enabled);
 
     /**************
      * Export ADIF

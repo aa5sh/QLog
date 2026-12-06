@@ -202,7 +202,9 @@ private:
     void refreshRigAssignedCWKeyCombo();
     void refreshBandmapGuideCombo();
     void updateRigShareEnabled();
+    CWKeyProfile assignedCWKeyProfile(const QString &name) const;
     void updateRigCWKeyOutputEnabled();
+    void editRigCWSettings();
     QList<QsoStatusColorRow> qsoStatusColorRows() const;
     void setupQsoStatusColorsTable();
     void loadQsoStatusColors();
@@ -308,6 +310,10 @@ private:
     bool sotaFallback;
     bool potaFallback;
     bool wwffFallback;
+    qint32 rigCWKeyOutput = CWKey::CWKEY_OUTPUT_DEFAULT;
+    bool rigCWPTTTimingEnabled = false;
+    QVariant rigCWPTTLeadInMs;
+    QVariant rigCWPTTTailMs;
     QString rigctldPath;
     QString rigctldArgs;
     QTimer *tqslVersionTimer;

@@ -15,7 +15,7 @@ public:
     bool run(QString *backupSnapshot = nullptr);
     QString errorString() const { return error; }
 
-    static constexpr int latestVersion = 44;
+    static constexpr int latestVersion = 45;
 
     // Fork-private schema track for MyFeatures-only changes. Kept separate
     // from latestVersion/migration_0NN.sql so upstream syncs never collide

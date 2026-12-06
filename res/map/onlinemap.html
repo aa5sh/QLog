@@ -7,10 +7,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" integrity="sha512-xodZBNTC5n17Xt2atTPuE1HxjVMSvLVW9ocqUKLsCC5CXdbqCmblAshOMAS6/keqq/sMZMZ19scR4PsZChSR7A==" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js" integrity="sha512-XQoYMqMTK8LvdxXYG3nZ448hOEQiglfqkJs1NOQV44cWnUrBc8PkAOcXy20w0vlaXaVUearIOBhiXZ5V3ynxwA==" crossorigin=""></script>
-  <script src="https://foldynl.github.io/QLog/js/L.MaidenheadConfWorked.js"></script>
-  <script src="https://foldynl.github.io/QLog/js/L.Terminator.js"></script>
-  <script src="https://foldynl.github.io/QLog/js/heatmap.js"></script>
-  <script src="https://foldynl.github.io/QLog/js/leaflet-heatmap.js"></script>
+  <script src="maidenhead.js"></script>
+  <script src="L.Terminator.js"></script>
+  <script src="heatmap.js"></script>
+  <script src="leaflet-heatmap.js"></script>
   <script src="https://unpkg.com/leaflet.geodesic@2.6.1/dist/leaflet.geodesic.umd.min.js"></script>
   <style>
     body {
@@ -200,8 +200,6 @@
 
   <script>
 
-    var grids_worked = [];    //field of Grids used for rendering Worked Grids
-    var grids_confirmed = []; //field of Grids used for rendering Confirmed Grids
     var mylocations = [];     //field of My Locations
     var locations = [];
     var staticMapTime = null;
@@ -245,6 +243,16 @@
       qlogLayerStateKeys.clear();
 
       layers.forEach(function(layerSpec) {
+        if (layerSpec.key === 'gridStatusLayer' && !gridStatusLayer) {
+          const pane = map.createPane('maidenheadFillPane');
+          pane.style.zIndex = 349;
+          pane.style.pointerEvents = 'none';
+          gridStatusLayer = new L.MaidenheadGrid({drawReference: false, pane: 'maidenheadFillPane'});
+          gridStatusLayer.on('remove', function() {
+            gridStatusLayer.setStatus([], []);
+          });
+        }
+
         const layer = mapLayerByKey(layerSpec.key);
         if (!layer)
           return;
@@ -801,7 +809,17 @@
       loadMapLibre().then(useVectorBaseMap, function() {});
     });
 
-    var maidenheadConfWorked = L.maidenheadConfWorked({color : 'rgba(255, 0, 0, 0.5)'}).addTo(map);
+    const maidenheadStatusPane = map.createPane('maidenheadStatusPane');
+    maidenheadStatusPane.style.zIndex = 350;
+    maidenheadStatusPane.style.pointerEvents = 'none';
+    var gridStatusLayer = null;
+    var maidenheadConfWorked = new L.MaidenheadGrid().addTo(map);
+
+    function setGridStatus(confirmed, worked) {
+      if (!gridStatusLayer || map.hasLayer(gridStatusLayer))
+        (gridStatusLayer || maidenheadConfWorked).setStatus(confirmed, worked);
+    }
+
     var grayline = L.terminator()
 
     function setTerminatorTheme(isDark) {
@@ -861,15 +879,19 @@
     }
 
     async function runBusy(msg, fn) {
+      const token = ++busyToken;
       if (!msg) {
+        busyHide();
         fn();
         return;
       }
 
-      const token = ++busyToken;
       busyShow(msg);
 
       await new Promise(requestAnimationFrame);
+      if (token !== busyToken)
+        return;
+
       fn();
 
       setTimeout(function() {
@@ -964,10 +986,6 @@
         });
         shortPathsGeodesic.setLatLngs(paths);
         redrawAntPath();
-    }
-
-    function drawShortPathsBusy(coords, text) {
-      return runBusy(text, () => drawShortPaths(coords));
     }
 
     function drawPointsAndShortPathsBusy(points, coords, text) {
@@ -1305,10 +1323,6 @@
         drawPointMarkers(markersLayer, points);
      }
 
-    function drawPointsBusy(points, text) {
-      return runBusy(text, () => drawPoints(points));
-    }
-
      // generic function for flying to the point
      function flyToPoint(point, zoom) {
         const mapPoint = normalizePoint(point);
@@ -1416,7 +1430,6 @@
        currentMapBand = bandName || "";
        prevStationIndex = -1;
        updateBeacon();
-       refreshHeardMeLayer();
     }
 
     function IBPCallsignPressed(e) {
@@ -1515,29 +1528,15 @@
 
     var wsjtxStationsLayer = L.layerGroup();
 
-    const heardMeFadedOpacity = 0.5;
-    const heardMeSpots = new Map();
-    var currentHeardMeDisplayGroup = "PSK";
     var heardMeLayer = L.layerGroup();
-
-    function setHeardMeMode(mode) {
-        const normalizedMode = String(mode || '').trim().toUpperCase();
-        currentHeardMeDisplayGroup = normalizedMode === 'CW' || normalizedMode === 'RTTY'
-                                    ? normalizedMode : 'PSK';
-        refreshHeardMeLayer();
-    }
-
-    function isHeardMeSpotVisible(spot) {
-        return spot.band === currentMapBand
-            && spot.displayGroup === currentHeardMeDisplayGroup;
-    }
 
     function heardMeLabel(spot) {
         const label = document.createElement('span');
         const callsign = document.createElement('strong');
         callsign.textContent = spot.callsign;
         label.appendChild(callsign);
-        label.appendChild(document.createTextNode(` · ${spot.report} dB`));
+        if (Number.isInteger(spot.report))
+            label.appendChild(document.createTextNode(` · ${spot.report} dB`));
         return label;
     }
 
@@ -1585,86 +1584,13 @@
         heardMeLayer.addLayer(center);
     }
 
-    function refreshHeardMeLayer() {
+    function drawHeardMePoints(points) {
         heardMeLayer.clearLayers();
-
-        heardMeSpots.forEach(function(spot) {
-            if (!isHeardMeSpotVisible(spot))
-                return;
-
-            const ageOpacity = spot.faded ? heardMeFadedOpacity : 1.0;
+        points.forEach(function(spot) {
+            const ageOpacity = spot.faded ? 0.5 : 1.0;
             addHeardMeSpotMarkers(spot, spot.lng, ageOpacity);
             addHeardMeSpotMarkers(spot, wrappedLongitude(spot.lng), ageOpacity);
         });
-    }
-
-    function clearHeardMeSpotTimers(spot) {
-        clearTimeout(spot.fadeTimeoutId);
-        clearTimeout(spot.removeTimeoutId);
-    }
-
-    function clearHeardMeSpots() {
-        heardMeSpots.forEach(function(spot) {
-            clearHeardMeSpotTimers(spot);
-        });
-        heardMeSpots.clear();
-        heardMeLayer.clearLayers();
-    }
-
-    function addHeardMePoint(point, report, band, displayGroup, color, opacity, halo) {
-        const mapPoint = normalizePoint(point);
-        const callsign = String(mapPoint.label || '').trim().toUpperCase();
-        const spotBand = String(band || '');
-        const spotDisplayGroup = String(displayGroup || '').trim().toUpperCase();
-
-        if (!callsign || !spotBand || !spotDisplayGroup)
-            return;
-
-        const key = `${spotBand}\n${spotDisplayGroup}\n${callsign}`;
-        const previousSpot = heardMeSpots.get(key);
-        if (previousSpot)
-            clearHeardMeSpotTimers(previousSpot);
-
-        const pskReporterSpot = spotDisplayGroup === 'PSK';
-        const fadeAfterMs = (pskReporterSpot ? 30 : 5) * 60 * 1000;
-        const removeAfterMs = (pskReporterSpot ? 45 : 10) * 60 * 1000;
-
-        const spot = {
-            callsign: callsign,
-            report: report,
-            band: spotBand,
-            displayGroup: spotDisplayGroup,
-            color: color,
-            opacity: opacity,
-            halo: halo,
-            lat: mapPoint.lat,
-            lng: mapPoint.lng,
-            faded: false,
-            fadeTimeoutId: null,
-            removeTimeoutId: null
-        };
-
-        spot.fadeTimeoutId = setTimeout(function() {
-            if (heardMeSpots.get(key) !== spot)
-                return;
-
-            spot.faded = true;
-            if (isHeardMeSpotVisible(spot))
-                refreshHeardMeLayer();
-        }, fadeAfterMs);
-
-        spot.removeTimeoutId = setTimeout(function() {
-            if (heardMeSpots.get(key) !== spot)
-                return;
-
-            heardMeSpots.delete(key);
-            if (isHeardMeSpotVisible(spot))
-                refreshHeardMeLayer();
-        }, removeAfterMs);
-
-        heardMeSpots.set(key, spot);
-        if (isHeardMeSpotVisible(spot))
-            refreshHeardMeLayer();
     }
 
     // this function show WSJTX spots

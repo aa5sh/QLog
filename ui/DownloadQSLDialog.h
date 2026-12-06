@@ -7,6 +7,8 @@
 #include "logformat/LogFormat.h"
 #include "service/GenericQSLDownloader.h"
 
+class QProgressDialog;
+
 namespace Ui {
 class DownloadQSLDialog;
 }
@@ -20,9 +22,9 @@ public:
     ~DownloadQSLDialog();
 
 private:
-    void prepareDownload(GenericQSLDownloader* service,
-                         const QString &serviceName,
-                         const std::function<void()> &downloadSucceeded);
+    QProgressDialog *prepareDownload(GenericQSLDownloader *service,
+                                     const QString &serviceName,
+                                     const std::function<void()> &downloadSucceeded);
     void startNextDownload();
     void loadDialogState();
     void loadLotwDate();
@@ -31,6 +33,7 @@ private:
     QStringList selectedLotwCallsigns() const;
 
     Ui::DownloadQSLDialog *ui;
+    const QString lotwUsername;
     LogLocale locale;
     QHash<QString, QSLMergeStat> downloadStat;
     QQueue<std::function<void()>> downloadQueue;

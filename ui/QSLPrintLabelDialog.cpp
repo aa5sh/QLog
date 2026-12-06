@@ -28,6 +28,7 @@
 #include "core/LogParam.h"
 #include "core/QSOFilterManager.h"
 #include "data/Data.h"
+#include "data/QSOFieldEnums.h"
 #include "data/StationProfile.h"
 #include "models/SqlListModel.h"
 #include "ui/component/LogbookFieldComboBox.h"
@@ -119,6 +120,14 @@ QSLPrintLabelDialog::QSLPrintLabelDialog(QWidget *parent) :
     refreshData();
 
     QScroller::grabGesture(ui->previewScrollArea->viewport(), QScroller::LeftMouseButtonGesture);
+    connect(QScroller::scroller(ui->previewScrollArea->viewport()), &QScroller::stateChanged,
+            this, [this](QScroller::State state)
+    {
+        if ( state == QScroller::Dragging )
+            ui->previewScrollArea->viewport()->setCursor(Qt::ClosedHandCursor);
+        else
+            ui->previewScrollArea->viewport()->unsetCursor();
+    });
     ui->previewScrollArea->viewport()->installEventFilter(this);
 
     connect(ui->exportImagesButton, &QPushButton::clicked, this, &QSLPrintLabelDialog::exportCardImages);
@@ -638,7 +647,7 @@ void QSLPrintLabelDialog::populateQSLSentCombo()
 {
     FCT_IDENTIFICATION;
 
-    QMapIterator<QString, QString> iter(Data::instance()->qslSentEnum);
+    QMapIterator<QString, QString> iter(QSOFieldEnums::choices(QSOFieldEnums::QSL_SENT));
     int iter_index = 0;
     int value_index = 0;
 

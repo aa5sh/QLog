@@ -13,7 +13,6 @@
 #include <QtMath>
 
 #include "core/debug.h"
-#include "core/IBPBeacon.h"
 #include "core/LogParam.h"
 #include "ui/WebEnginePage.h"
 
@@ -142,11 +141,13 @@ QJsonArray MapPageController::ibpBandsArray()
     return array;
 }
 
-QJsonArray MapPageController::ibpBeaconsArray()
+QJsonArray MapPageController::ibpBeaconsArray(const QList<IBPBeacon::Station> &beacons)
 {
+    FCT_IDENTIFICATION;
+
     QJsonArray array;
 
-    for ( const IBPBeacon::Station &beacon : IBPBeacon::beacons() )
+    for ( const IBPBeacon::Station &beacon : beacons )
     {
         QJsonObject item;
         item.insert(QStringLiteral("callsign"), beacon.callsign);
@@ -166,7 +167,10 @@ MapPageController::MapPageController(const QString &configID,
       mainPage(new WebEnginePage(this)),
       pageLoaded(false)
 {
+    FCT_IDENTIFICATION;
+
     channel.registerObject("mapBridge", this);
+    setIbpBeacons(IBPBeacon::beacons());
 }
 
 MapPageController::~MapPageController()
@@ -247,16 +251,6 @@ void MapPageController::drawPoints(const QList<MapPoint> &points)
                   .arg(jsonArray(pointsArray(points))));
 }
 
-void MapPageController::drawPointsBusy(const QList<MapPoint> &points,
-                                       const QString &text)
-{
-    FCT_IDENTIFICATION;
-
-    runJavaScript(QStringLiteral("drawPointsBusy(%1, %2);")
-                  .arg(jsonArray(pointsArray(points)),
-                       jsonString(text)));
-}
-
 void MapPageController::drawPointsAndShortPathsBusy(const QList<MapPoint> &points,
                                                     const QList<MapPath> &paths,
                                                     const QString &text)
@@ -317,16 +311,6 @@ void MapPageController::drawShortPaths(const QList<MapPath> &paths)
                   .arg(jsonArray(pathsArray(paths))));
 }
 
-void MapPageController::drawShortPathsBusy(const QList<MapPath> &paths,
-                                           const QString &text)
-{
-    FCT_IDENTIFICATION;
-
-    runJavaScript(QStringLiteral("drawShortPathsBusy(%1, %2);")
-                  .arg(jsonArray(pathsArray(paths)),
-                       jsonString(text)));
-}
-
 void MapPageController::drawAntPath(const MapCoordinate &from,
                                     double azimuth,
                                     double antAngle)
@@ -360,8 +344,7 @@ void MapPageController::setGridLayers(const QStringList &confirmedGrids,
 {
     FCT_IDENTIFICATION;
 
-    runJavaScript(QStringLiteral("grids_confirmed = %1;"
-                                 "grids_worked = %2;")
+    runJavaScript(QStringLiteral("setGridStatus(%1, %2);")
                   .arg(jsonArray(stringArray(confirmedGrids)),
                        jsonArray(stringArray(workedGrids))));
 }
@@ -397,7 +380,8 @@ void MapPageController::panToBoundsLongitudeCenter(const QList<MapCoordinate> &c
     if ( coordinates.isEmpty() )
         return;
 
-    runJavaScript(QStringLiteral("map.panTo([0, L.latLngBounds(%1).getCenter().lng]);")
+    runJavaScript(QStringLiteral("{ const center = L.latLng(0, L.latLngBounds(%1).getCenter().lng);"
+                                 "if (!map.getCenter().equals(center)) map.panTo(center); }")
                   .arg(jsonArray(coordinatesArray(coordinates))));
 }
 
@@ -425,14 +409,6 @@ void MapPageController::setCurrentBand(const QString &band)
                   .arg(jsonString(band)));
 }
 
-void MapPageController::setHeardMeMode(const QString &mode)
-{
-    FCT_IDENTIFICATION;
-
-    runJavaScript(QStringLiteral("setHeardMeMode(%1);")
-                  .arg(jsonString(mode)));
-}
-
 void MapPageController::addWsjtxSpot(const MapPoint &point,
                                      const QString &id,
                                      const QString &color,
@@ -457,40 +433,20 @@ void MapPageController::clearWsjtxSpots(const QString &id)
                   .arg(jsonString(id)));
 }
 
-void MapPageController::clearHeardMeSpots()
+void MapPageController::drawHeardMePoints(const QJsonArray &points)
 {
     FCT_IDENTIFICATION;
 
-    runJavaScript(QLatin1String("clearHeardMeSpots();"));
+    runJavaScript(QStringLiteral("drawHeardMePoints(%1);").arg(jsonArray(points)));
 }
 
-void MapPageController::addHeardMePoint(const MapPoint &point,
-                                        qint32 report,
-                                        const QString &band,
-                                        const QString &displayGroup,
-                                        const QString &color,
-                                        double opacity,
-                                        bool halo)
+void MapPageController::setIbpBeacons(const QList<IBPBeacon::Station> &beacons)
 {
     FCT_IDENTIFICATION;
 
-    runJavaScript(QStringLiteral("addHeardMePoint(%1, %2, %3, %4, %5, %6, %7);")
-                  .arg(jsonObject(pointObject(point)))
-                  .arg(report)
-                  .arg(jsonString(band))
-                  .arg(jsonString(displayGroup))
-                  .arg(jsonString(color))
-                  .arg(opacity)
-                  .arg(halo ? QLatin1String("true") : QLatin1String("false")));
-}
-
-QString MapPageController::generateIbpDataJS()
-{
-    FCT_IDENTIFICATION;
-
-    return QStringLiteral("configureIbpData(%1, %2);")
-           .arg(jsonArray(ibpBandsArray()),
-                jsonArray(ibpBeaconsArray()));
+    runJavaScript(QStringLiteral("configureIbpData(%1, %2);")
+                  .arg(jsonArray(ibpBandsArray()),
+                       jsonArray(ibpBeaconsArray(beacons))));
 }
 
 QString MapPageController::generateLayerControlJS(MapLayer::Layers layers)
@@ -518,6 +474,8 @@ QString MapPageController::generateLayerControlJS(MapLayer::Layers layers)
     appendOption(MapLayer::Chat, tr("Chat"), QStringLiteral("chatStationsLayer"));
 
     appendOption(MapLayer::Grid, tr("Grid"), QStringLiteral("maidenheadConfWorked"));
+
+    appendOption(MapLayer::GridStatus, tr("Grid Status"), QStringLiteral("gridStatusLayer"));
 
     appendOption(MapLayer::Grayline, tr("Gray-Line"), QStringLiteral("grayline"));
 
@@ -642,7 +600,6 @@ void MapPageController::finishLoading(bool ok)
         return;
 
     pageLoaded = true;
-    postponedScripts.append(generateIbpDataJS());
     postponedScripts.append(generateLayerControlJS(mapLayers));
     postponedScripts.append(QStringLiteral("configureAntennaContextMenu(%1, %2, %3, %4);")
                             .arg(jsonString(tr("Target Antenna Here")),

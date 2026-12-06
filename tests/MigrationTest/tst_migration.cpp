@@ -15,6 +15,7 @@
 
 #include "core/Migration.h"
 #include "core/LogDatabase.h"
+#include "core/LogParam.h"
 
 class MigrationSqlTest_FriendAccessor
 {
@@ -41,12 +42,18 @@ private slots:
     void remapsForkActivityProfileTypes();
     void upgradesLegacyDatabase_data();
     void upgradesLegacyDatabase();
+    void canonicalModeCatalog();
+    void cwTimingDefaults();
     void rejectsForeignKeyViolation();
     void migrationFailureRestoresForeignKeys();
     void cppMigrationFailureReportsSqlCause();
     void sqlFunctionsRejectActiveReplacement();
     void foreignKeyModeRejectsActiveTransaction();
     void missingMigrationSqlFails();
+    void clubLogStationChanges_data();
+    void clubLogStationChanges();
+    void eqslDownloadDatesPreserveOnlyCompatibleScopes();
+    void lotwDownloadDatesAreScopedByAccount();
 
 private:
     QScopedPointer<QTemporaryDir> tempDir;
@@ -610,6 +617,222 @@ void MigrationSqlTest::remapsForkActivityProfileTypes()
     QCOMPARE(profiles.at(2).toObject().value(QStringLiteral("profileType")).toInt(), 101);
 }
 
+void MigrationSqlTest::canonicalModeCatalog()
+{
+    createDatabase(44);
+    if ( QTest::currentTestFailed() )
+        return;
+    QSqlQuery query;
+    QVERIFY(query.exec("UPDATE modes SET enabled=0,rprt='custom',dxcc='PHONE' WHERE name IN ('CW','PSK2')"));
+    QVERIFY(query.exec("INSERT INTO contacts(id,callsign,mode,submode) VALUES(9701,'MODETEST','C4FM','legacy')"));
+    DBSchemaMigration migration;
+    QVERIFY2(MigrationSqlTest_FriendAccessor::migrate(migration, 45), qPrintable(migration.errorString()));
+    QVERIFY(query.exec("SELECT mode,submode FROM contacts WHERE id=9701"));
+    QVERIFY(query.next());
+    QCOMPARE(query.value(0).toString(), QString("C4FM"));
+    QCOMPARE(query.value(1).toString(), QString("legacy"));
+    QVERIFY(query.exec("SELECT name,enabled,rprt,dxcc FROM modes WHERE name IN ('CW','PSK2K') ORDER BY name"));
+    for ( const QString &name : {QString("CW"), QString("PSK2K")} )
+    {
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toString(), name);
+        QCOMPARE(query.value(1).toInt(), 0);
+        QCOMPARE(query.value(2).toString(), QString("custom"));
+        QCOMPARE(query.value(3).toString(), QString("PHONE"));
+    }
+    QVERIFY(query.exec("SELECT COUNT(*) FROM modes WHERE name IN ('PSK2','C4FM','DSTAR','PSK31','FT4','PCW','ASCI')"));
+    QVERIFY(query.next());
+    QCOMPARE(query.value(0).toInt(), 0);
+    const QMap<QString, QStringList> expected = {
+        {"CW", {"PCW"}}, {"ISCAT", {"ISCAT-A", "ISCAT-B"}}, {"RTTY", {"ASCI"}},
+        {"TOR", {"AMTORFEC", "GTOR", "NAVTEX", "SITORB"}},
+        {"JT9", {"JT9-1", "JT9-2", "JT9-5", "JT9-10", "JT9-30", "JT9A", "JT9B", "JT9C", "JT9D", "JT9E", "JT9E FAST", "JT9F", "JT9F FAST", "JT9G", "JT9G FAST", "JT9H", "JT9H FAST"}}
+    };
+    QVERIFY(query.exec("SELECT name,submodes FROM modes WHERE name IN ('CW','ISCAT','RTTY','TOR','JT9')"));
+    int checked = 0;
+    while ( query.next() )
+    {
+        QCOMPARE(QJsonDocument::fromJson(query.value(1).toByteArray()).toVariant().toStringList(), expected.value(query.value(0).toString()));
+        ++checked;
+    }
+    QCOMPARE(checked, expected.size());
+    QFile aliasesFile(":/res/data/legacy_modes.json");
+    QVERIFY(aliasesFile.open(QIODevice::ReadOnly));
+    const QJsonObject aliases = QJsonDocument::fromJson(aliasesFile.readAll()).object();
+    QVERIFY(!aliases.isEmpty());
+    QHash<QString, QStringList> modes;
+    QSet<QString> submodes;
+    QVERIFY(query.exec("SELECT name,submodes FROM modes"));
+    while ( query.next() )
+    {
+        const QStringList values = QJsonDocument::fromJson(query.value(1).toByteArray()).toVariant().toStringList();
+        modes.insert(query.value(0).toString(), values);
+        for ( const QString &value : values )
+            submodes.insert(value);
+    }
+    for ( QJsonObject::const_iterator alias = aliases.constBegin(); alias != aliases.constEnd(); ++alias )
+    {
+        QVERIFY2(!modes.contains(alias.key()) && !submodes.contains(alias.key()), qPrintable(alias.key()));
+        const QJsonObject pair = alias.value().toObject();
+        const QString mode = pair.value("mode").toString();
+        const QString submode = pair.value("submode").toString();
+        QVERIFY2(modes.contains(mode), qPrintable(alias.key()));
+        QVERIFY2(submode.isEmpty() || modes.value(mode).contains(submode), qPrintable(alias.key()));
+    }
+}
+
+void MigrationSqlTest::clubLogStationChanges_data()
+{
+    QTest::addColumn<QString>("initialStatus");
+    QTest::addColumn<QString>("field");
+    QTest::addColumn<QString>("expectedStatus");
+    QTest::newRow("station-Y") << "Y" << "station_callsign" << "M";
+    QTest::newRow("station-M") << "M" << "station_callsign" << "M";
+    QTest::newRow("station-N") << "N" << "station_callsign" << "N";
+    QTest::newRow("operator-Y") << "Y" << "operator" << "M";
+    QTest::newRow("operator-N") << "N" << "operator" << "N";
+}
+
+void MigrationSqlTest::clubLogStationChanges()
+{
+    QFETCH(QString, initialStatus);
+    QFETCH(QString, field);
+    QFETCH(QString, expectedStatus);
+    createDatabase(44);
+    if ( QTest::currentTestFailed() )
+        return;
+    {
+        // Represent a deployed version-44 trigger that does not track station_callsign.
+        QSqlQuery query;
+        QVERIFY(query.exec("DROP TRIGGER update_contacts_upload_status"));
+        QVERIFY(query.exec("CREATE TRIGGER update_contacts_upload_status AFTER UPDATE OF callsign,operator ON contacts "
+                           "WHEN OLD.clublog_qso_upload_status='Y' "
+                           "AND (OLD.callsign IS NOT NEW.callsign OR OLD.operator IS NOT NEW.operator) "
+                           "BEGIN UPDATE contacts SET clublog_qso_upload_status='M' WHERE id=NEW.id; END"));
+        QVERIFY(query.prepare("INSERT INTO contacts(id,callsign,station_callsign,operator,clublog_qso_upload_status) "
+                              "VALUES(1,'W1AW','OK1ABC','OK2ABC',?)"));
+        query.addBindValue(initialStatus);
+        QVERIFY2(query.exec(), qPrintable(query.lastError().text()));
+        QVERIFY(query.exec("PRAGMA foreign_keys=ON"));
+    }
+    DBSchemaMigration migration;
+    QVERIFY(migration.run());
+    QCOMPARE(currentVersion(), MigrationSqlTest_FriendAccessor::latestVersion());
+    QSqlQuery query;
+    QVERIFY(query.exec("SELECT clublog_qso_upload_status FROM contacts WHERE id=1"));
+    QVERIFY(query.next());
+    QCOMPARE(query.value(0).toString(), initialStatus);
+    query.finish();
+    QVERIFY(query.exec(field == "station_callsign"
+                       ? "UPDATE contacts SET station_callsign='OK3ABC' WHERE id=1"
+                       : "UPDATE contacts SET operator='OK3ABC' WHERE id=1"));
+    QVERIFY(query.exec("SELECT clublog_qso_upload_status FROM contacts WHERE id=1"));
+    QVERIFY(query.next());
+    QCOMPARE(query.value(0).toString(), expectedStatus);
+}
+
+void MigrationSqlTest::eqslDownloadDatesPreserveOnlyCompatibleScopes()
+{
+    createDatabase(6);
+    if ( QTest::currentTestFailed() )
+        return;
+    LogParam::clearCache();
+
+    const QDate fullHistory(1900, 1, 1);
+    const QDate legacyDate(2026, 6, 1);
+    const QDate receivedSince(2026, 10, 1);
+    const QDate nextReceivedSince(2026, 11, 1);
+    const QDate qsoSince(2025, 1, 1);
+    const QString account = QStringLiteral("OK1ABC");
+    const QString profile = QStringLiteral("Home");
+
+    LogParam::setDownloadQSLServiceLastDate("eqsl", legacyDate);
+    LogParam::setDownloadQSLeQSLLastProfile(profile);
+    LogParam::setDownloadQSLServiceLastQSOQSL("eqsl", true);
+    QSqlQuery query;
+    QVERIFY(query.exec("INSERT INTO log_param VALUES "
+                       "('downloadqsl/eqsl/lastdate/qso/4f4b31414243/486f6d65', '2026-10-15'), "
+                       "('downloadqsl/eqsl/lastdate/qsl/4f4b31414243/486f6d65', '2026-10-01')"));
+
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, profile, false), fullHistory);
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, profile, true), receivedSince);
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate("OK2ABC", profile, true), fullHistory);
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, "home", true), fullHistory);
+
+    QVERIFY(query.exec("INSERT INTO log_param VALUES "
+                       "('downloadqsl/eqsl/lastdate/legacyscope', 'downloadqsl/eqsl/lastdate/qsl/4f4b31414243/all'), "
+                       "('downloadqsl/eqsl/lastdate/qsl/4f4b31414243/all', '2026-06-01')"));
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, QString(), true), fullHistory);
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, QString(), false), fullHistory);
+
+    LogParam::setDownloadQSLeQSLStartDate(account, profile, false, qsoSince);
+    LogParam::setDownloadQSLeQSLStartDate(account, QString(), true, nextReceivedSince);
+    LogParam::clearCache();
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, QString(), true), nextReceivedSince);
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, profile, false), qsoSince);
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, profile, true), receivedSince);
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate(account, "home", false), fullHistory);
+    QCOMPARE(LogParam::getDownloadQSLeQSLStartDate("OK2ABC", profile, false), fullHistory);
+}
+
+void MigrationSqlTest::lotwDownloadDatesAreScopedByAccount()
+{
+    createDatabase(6);
+    if ( QTest::currentTestFailed() )
+        return;
+    LogParam::clearCache();
+
+    const QDate fullHistory(1900, 1, 1);
+    const QDate firstAccountDate(2026, 10, 1);
+    const QDate secondAccountDate(2026, 10, 20);
+    const QString call = QStringLiteral("OK1ABC/P");
+    LogParam::setDownloadQSLServiceLastDate("lotw", QDate(2026, 6, 1));
+    LogParam::setDownloadQSLServiceLastQSOQSL("lotw", true);
+    LogParam::setDownloadQSLLoTWLastCall(call);
+    QCOMPARE(LogParam::getDownloadQSLLoTWLastDate("account-a", call, true), fullHistory);
+
+    QSqlQuery query;
+    QVERIFY(query.exec("INSERT INTO log_param VALUES "
+                       "('downloadqsl/lotw/lastdate/qsl/4f4b314142432f50', '2026-10-15')"));
+
+    QCOMPARE(LogParam::getDownloadQSLLoTWLastDate("account-a", call, true), fullHistory);
+    QCOMPARE(LogParam::getDownloadQSLLoTWLastDate("Account-A", call, true), fullHistory);
+    LogParam::setDownloadQSLLoTWLastDate("account-a", call, true, firstAccountDate);
+    QCOMPARE(LogParam::getDownloadQSLLoTWLastDate("Account-A", call, true), fullHistory);
+    LogParam::setDownloadQSLLoTWLastDate("Account-A", call, true, secondAccountDate);
+    LogParam::clearCache();
+    QCOMPARE(LogParam::getDownloadQSLLoTWLastDate("account-a", "ok1abc/p", true), firstAccountDate);
+    QCOMPARE(LogParam::getDownloadQSLLoTWLastDate("Account-A", call, true), secondAccountDate);
+    QCOMPARE(LogParam::getDownloadQSLLoTWLastDate("account-a", call, false), fullHistory);
+    QCOMPARE(LogParam::getDownloadQSLLoTWLastDate("account-a", "OK1ABC", true), fullHistory);
+}
+
 QTEST_MAIN(MigrationSqlTest)
 
 #include "tst_migration.moc"
+
+void MigrationSqlTest::cwTimingDefaults()
+{
+    createDatabase(44);
+    if ( QTest::currentTestFailed() )
+        return;
+    QSqlQuery query;
+    QVERIFY(query.exec("INSERT INTO rig_profiles (profile_name, model, assigned_cw_key, cwkey_output) VALUES ('CW rig', 1, 'Shared WinKey', 2)"));
+    DBSchemaMigration migration;
+    QVERIFY2(migration.run(), qPrintable(migration.errorString()));
+    QCOMPARE(currentVersion(), 45);
+    QVERIFY(query.exec("SELECT assigned_cw_key, cwkey_output, cw_ptt_timing_enabled, cw_ptt_lead_in_ms, cw_ptt_tail_ms FROM rig_profiles WHERE profile_name='CW rig'"));
+    QVERIFY(query.next());
+    QCOMPARE(query.value(0).toString(), QString("Shared WinKey"));
+    QCOMPARE(query.value(1).toInt(), 2);
+    QCOMPARE(query.value(2).toInt(), 0);
+    QVERIFY(query.value(3).isNull());
+    QVERIFY(query.value(4).isNull());
+    QVERIFY(query.exec("UPDATE rig_profiles SET cw_ptt_timing_enabled=1, cw_ptt_lead_in_ms=100, cw_ptt_tail_ms=50 WHERE profile_name='CW rig'"));
+    QVERIFY(query.exec("UPDATE rig_profiles SET cw_ptt_timing_enabled=0, cw_ptt_lead_in_ms=NULL, cw_ptt_tail_ms=NULL WHERE profile_name='CW rig'"));
+    QVERIFY(query.exec("SELECT cw_ptt_timing_enabled, cw_ptt_lead_in_ms, cw_ptt_tail_ms FROM rig_profiles WHERE profile_name='CW rig'"));
+    QVERIFY(query.next());
+    QCOMPARE(query.value(0).toInt(), 0);
+    QVERIFY(query.value(1).isNull());
+    QVERIFY(query.value(2).isNull());
+}

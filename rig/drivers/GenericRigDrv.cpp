@@ -54,3 +54,13 @@ void GenericRigDrv::setPower(double watts)
     // Default: the driver cannot set RF power
     qCWarning(runtime) << "Rig driver does not support setting RF power";
 }
+
+void GenericRigDrv::setFrequencyAndMode(double frequency, const QString &mode,
+                                       const QString &subMode, bool digiVariant)
+{
+    FCT_IDENTIFICATION;
+
+    // A band change can recall a different mode, so frequency must go first (#453).
+    setFrequency(frequency);
+    setMode(mode, subMode, digiVariant);
+}
