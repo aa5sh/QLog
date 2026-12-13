@@ -137,10 +137,8 @@ protected:
     bool sceneEvent(QEvent *event) override;
 
 private:
-    static constexpr qreal HOVER_LINE_WIDTH = 3.0;
-    static constexpr qreal TUNED_LINE_WIDTH = 4.0;
+    static constexpr qreal TUNED_LINE_WIDTH = 2.0;
     void updateAppearance();
-    const QFont normalFont;
     const QPen normalPen;
     qreal normalOpacity;
     BandmapNoteItem *noteButton;
@@ -153,7 +151,6 @@ const QColor BandmapSpotItem::RX_COLOR(30, 180, 30);
 BandmapSpotItem::BandmapSpotItem(const DxSpot &spot, const QString &text, QGraphicsLineItem *connection) :
     QGraphicsTextItem(connection),
     id(spot.localId),
-    normalFont(font()),
     normalPen(connection->pen()),
     normalOpacity(connection->opacity()),
     noteButton(nullptr)
@@ -162,7 +159,7 @@ BandmapSpotItem::BandmapSpotItem(const DxSpot &spot, const QString &text, QGraph
 
     document()->setDocumentMargin(0);
     const qreal MIN_NOTE_BUTTON_SIZE = 16.0;
-    const qreal buttonSize = qMax(MIN_NOTE_BUTTON_SIZE, QFontMetricsF(normalFont).height());
+    const qreal buttonSize = qMax(MIN_NOTE_BUTTON_SIZE, QFontMetricsF(font()).height());
     noteButton = new BandmapNoteItem(buttonSize, !spot.localNote.isEmpty(), id, this);
     setCursor(Qt::PointingHandCursor);
     setAcceptedMouseButtons(Qt::NoButton);
@@ -180,19 +177,14 @@ void BandmapSpotItem::updateSpot(const DxSpot &spot, const QString &text, qreal 
 
     if ( textWidth() < 0 || toPlainText() != text )
     {
-        // Measure unconstrained normal text even if this item is currently highlighted.
-        setFont(normalFont);
         setTextWidth(-1);
         setPlainText(text);
-        QFont boldFont = normalFont;
-        boldFont.setBold(true);
-        const qreal textWidth = qMax(boundingRect().width(),
-                                     qreal(qCeil(QFontMetricsF(boldFont).size(Qt::TextSingleLine, text).width())));
         const qreal NOTE_BUTTON_GAP = 4.0;
+        const qreal noteX = boundingRect().width() + NOTE_BUTTON_GAP;
 
-        // Reserve bold width and keep the button inside the hover area.
-        setTextWidth(textWidth + NOTE_BUTTON_GAP + noteButton->rect().height());
-        noteButton->setPos(textWidth + NOTE_BUTTON_GAP, (boundingRect().height() - noteButton->rect().height()) / 2.0);
+        // Keep the note button inside the hover area.
+        setTextWidth(noteX + noteButton->rect().width());
+        noteButton->setPos(noteX, (boundingRect().height() - noteButton->rect().height()) / 2.0);
         appearanceChanged = true;
     }
 
@@ -214,7 +206,7 @@ void BandmapSpotItem::updateSpot(const DxSpot &spot, const QString &text, qreal 
     {
         QString comment = spot.comment.toHtmlEscaped();
         comment.replace('\n', "<br/>");
-        const QFontMetrics metrics(normalFont);
+        const QFontMetrics metrics(font());
         const int commentWidth = metrics.averageCharWidth() * 38;
         if ( metrics.horizontalAdvance(spot.comment) > commentWidth )
             tooltip += QString("<table width='%1' cellspacing='0' cellpadding='0'><tr><td>%2</td></tr></table>")
@@ -268,12 +260,6 @@ void BandmapSpotItem::updateAppearance()
 {
     FCT_IDENTIFICATION;
 
-    const bool highlighted = hovered || tuned;
-    QFont textFont = normalFont;
-    if ( highlighted )
-        textFont.setBold(true);
-    setFont(textFont);
-
     QGraphicsLineItem *connection = static_cast<QGraphicsLineItem *>(parentItem());
     QPen pen = normalPen;
     if ( tuned )
@@ -281,10 +267,8 @@ void BandmapSpotItem::updateAppearance()
         pen.setWidthF(TUNED_LINE_WIDTH);
         pen.setColor(RX_COLOR);
     }
-    else if ( hovered )
-        pen.setWidthF(HOVER_LINE_WIDTH);
     connection->setPen(pen);
-    connection->setOpacity(highlighted ? 1.0 : normalOpacity);
+    connection->setOpacity((hovered || tuned) ? 1.0 : normalOpacity);
     noteButton->setVisible(noteButton->hasNote || hovered);
 }
 
@@ -292,7 +276,7 @@ void BandmapSpotItem::updateAppearance()
 
 QMap<double, DxSpot> BandmapWidget::spots;
 QList<BandmapWidget *> BandmapWidget::nonVfoWidgets;
-double BandmapWidget::lastSeenVFOFreq = 0.0;
+BandmapWidget::TunedFrequencies BandmapWidget::lastTunedFrequencies{};
 BandmapWidget *BandmapWidget::vfoWidget = nullptr;
 
 BandmapWidget::BandmapWidget(const QString &widgetID,
@@ -308,6 +292,7 @@ BandmapWidget::BandmapWidget(const QString &widgetID,
     rxMark(nullptr),
     txMark(nullptr),
     keepRXCenter(true),
+    focusNotesEnabled(false),
     showEmergencyMarkers(true),
     showIBPMarkers(true),
     pendingSpots(0),
@@ -323,14 +308,21 @@ BandmapWidget::BandmapWidget(const QString &widgetID,
     scrollAnimation->setDuration(300);
     setObjectName((isNonVfo) ? widgetID : MAIN_WIDGET_OBJECT_NAME);
 
-    double newContactFreq = (lastSeenVFOFreq == 0.0 ) ? LogParam::getNewContactFreq()
-                                                      : lastSeenVFOFreq;
-    double ritFreq = newContactFreq + RigProfilesManager::instance()->getCurProfile1().ritOffset;
-    double xitFreq = newContactFreq + RigProfilesManager::instance()->getCurProfile1().xitOffset;
+    if ( lastTunedFrequencies.vfo == 0.0 )
+        lastTunedFrequencies = {LogParam::getNewContactFreq(), 0.0, 0.0};
+
+    TunedFrequencies initialFrequencies = lastTunedFrequencies;
+    if ( initialFrequencies.rx == 0.0 )
+    {
+        const RigProfile &profile = RigProfilesManager::instance()->getCurProfile1();
+        initialFrequencies.rx = initialFrequencies.vfo + profile.ritOffset;
+        initialFrequencies.tx = initialFrequencies.vfo + profile.xitOffset;
+    }
     const QString &mode = LogParam::getNewContactMode();
     const QString &submode = LogParam::getNewContactSubMode();
 
     keepRXCenter = LogParam::getBandmapCenterRX(objectName());
+    focusNotesEnabled = LogParam::getBandmapFocusNotes(objectName());
     showEmergencyMarkers = LogParam::getBandmapShowEmergency(objectName());
     showIBPMarkers = LogParam::getBandmapShowIBP(objectName());
 
@@ -345,9 +337,12 @@ BandmapWidget::BandmapWidget(const QString &widgetID,
         vfoWidget = this;
         ui->clearSpotOlderSpin->setValue(LogParam::getBandmapAging(objectName()));
         statusProvider = createBandmapRuntimeProvider(this);
+        connect(Rig::instance(), &Rig::rigDisconnected, this, []() {
+            lastTunedFrequencies = {lastTunedFrequencies.vfo, 0.0, 0.0};
+        });
     }
 
-    setBand((widgetBand == Band()) ? BandPlan::freq2Band(ritFreq)
+    setBand((widgetBand == Band()) ? BandPlan::freq2Band(initialFrequencies.rx)
                                    : widgetBand,
             false);
 
@@ -369,8 +364,8 @@ BandmapWidget::BandmapWidget(const QString &widgetID,
     connect(update_timer, &QTimer::timeout, this, &BandmapWidget::updateStationTimer);
     update_timer->start(BANDMAP_MAX_REFRESH_TIME);
 
-    updateMode(VFO1, QString(), mode, submode, 0);
-    updateTunedFrequency(VFO1, newContactFreq, ritFreq, xitFreq);
+    updateMode(VFO1, QString(), mode, submode);
+    applyTunedFrequencies(initialFrequencies.rx, initialFrequencies.tx);
 
     ui->zoomSlider->setSliderPosition(zoom);
 }
@@ -572,7 +567,7 @@ void BandmapWidget::updateStations()
     QMap<double, DxSpot>::iterator upper = spots.upperBound(currentBand.end);
 
     const qreal DIMMED_SPOT_OPACITY = 0.35;
-    const bool focusNotes = ui->focusNotesAction->isChecked()
+    const bool focusNotes = focusNotesEnabled
                             && std::any_of(lower, upper, [](const DxSpot &spot)
     {
         return !spot.localNote.isEmpty();
@@ -614,7 +609,7 @@ void BandmapWidget::updateStations()
 
     BandmapLabelLayout::arrange(labels, anchorIndex);
     auto item = spotItems.cbegin();
-    for ( const BandmapLabelLayout::Label &label : labels )
+    for ( const BandmapLabelLayout::Label &label : static_cast<const QVector<BandmapLabelLayout::Label>>(labels) )
     {
         BandmapSpotItem *text = item.value();
         text->setPos(40, label.y - text->boundingRect().height() / 2);
@@ -634,7 +629,10 @@ void BandmapWidget::updateStations()
     // Keep the visible frequency range fixed even when the mouse anchor makes
     // labels grow above the scene origin or expired spots shrink its bounds.
     if ( preserveView )
-        sceneRect = sceneRect.united(visibleRect);
+    {
+        sceneRect.setTop(qMin(sceneRect.top(), visibleRect.top()));
+        sceneRect.setBottom(qMax(sceneRect.bottom(), visibleRect.bottom()));
+    }
     QScrollBar *horizontal = ui->graphicsView->horizontalScrollBar();
     const bool atLeftEdge = horizontal->value() == (isRightToLeft() ? horizontal->maximum() : horizontal->minimum());
     bandmapScene->setSceneRect(sceneRect);
@@ -1093,9 +1091,7 @@ void BandmapWidget::updateNearestSpot(bool force)
 {
     FCT_IDENTIFICATION;
 
-    DxSpot currNearestSpot;
-    if ( !isNonVfo || isActive )
-        currNearestSpot = nearestSpot(rx_freq);
+    const DxSpot currNearestSpot = (!isNonVfo || isActive) ? nearestSpot(rx_freq) : DxSpot();
     updateTunedSpot(currNearestSpot);
 
     // Only the main bandmap supplies the nearest-spot suggestion.
@@ -1123,8 +1119,8 @@ void BandmapWidget::updateTunedSpot(const DxSpot &spot)
     if ( isActive && currentBand.contains(rx_freq) && !spot.callsign.isEmpty() )
     {
         newTunedSpot = spotItems.value(spot.freq, nullptr);
-        // A pending redraw may still display the previous callsign at this frequency.
-        if ( newTunedSpot && newTunedSpot->toPlainText().section(QLatin1Char(' '), 0, 0) != spot.callsign )
+        // A pending redraw may still display the previous spot at this frequency.
+        if ( newTunedSpot && newTunedSpot->id != spot.localId )
             newTunedSpot = nullptr;
     }
     if ( newTunedSpot == tunedSpot )
@@ -1600,6 +1596,16 @@ void BandmapWidget::showContextMenu(const QPoint &point)
     BandmapSpotItem *spotItem = nullptr;
     for ( QGraphicsItem *parent = item; parent && !spotItem; parent = parent->parentItem() )
         spotItem = dynamic_cast<BandmapSpotItem *>(parent);
+    if ( item && !spotItem )
+        return;
+
+    QMenu contextMenu(this);
+    QAction *focusNotesAction = new QAction(tr("Focus on Notes"), &contextMenu);
+    focusNotesAction->setCheckable(true);
+    focusNotesAction->setChecked(focusNotesEnabled);
+    focusNotesAction->setToolTip(tr("Dim spots without notes. All spots remain visible."));
+    connect(focusNotesAction, &QAction::triggered, this, &BandmapWidget::focusNotesActionChecked);
+
     if ( spotItem )
     {
         const quint64 id = spotItem->id;
@@ -1607,7 +1613,6 @@ void BandmapWidget::showContextMenu(const QPoint &point)
         if ( spot == spots.end() )
             return;
 
-        QMenu contextMenu(this);
         QAction *editNote = contextMenu.addAction(spot.value().localNote.isEmpty()
                                                 ? tr("Add note") : tr("Edit note"));
         connect(editNote, &QAction::triggered, this, [this, id]() { editSpotNote(id); });
@@ -1617,16 +1622,11 @@ void BandmapWidget::showContextMenu(const QPoint &point)
             connect(removeNote, &QAction::triggered, this, [this, id]() { setSpotNote(id, QString()); });
         }
         contextMenu.addSeparator();
-        contextMenu.addAction(ui->focusNotesAction);
+        contextMenu.addAction(focusNotesAction);
         contextMenu.exec(ui->graphicsView->viewport()->mapToGlobal(point));
         return;
     }
-    if ( item )
-    {
-        return;
-    }
 
-    QMenu contextMenu(this);
     QMenu bandsMenu(tr("Show Band"), &contextMenu);
 
     for ( const Band &enabledBand : BandPlan::bandsList(false, true))
@@ -1706,7 +1706,7 @@ void BandmapWidget::showContextMenu(const QPoint &point)
 
     contextMenu.addMenu(&bandsMenu);
     contextMenu.addAction(centerRXAction);
-    contextMenu.addAction(ui->focusNotesAction);
+    contextMenu.addAction(focusNotesAction);
     contextMenu.addAction(emergencyAction);
     contextMenu.addAction(ibpAction);
     contextMenu.addSeparator();
@@ -1726,7 +1726,29 @@ void BandmapWidget::updateTunedFrequency(VFOID vfoid, double vfoFreq, double rit
     if ( vfoid == VFO2 )
         return;
 
-    lastSeenVFOFreq = vfoFreq;
+    // Opening another map uses the profile offsets unless the latest tuning came from CAT.
+    if ( !isNonVfo )
+        lastTunedFrequencies = {vfoFreq, 0.0, 0.0};
+    applyTunedFrequencies(ritFreq, xitFreq);
+}
+
+void BandmapWidget::updateRigFrequency(VFOID vfoid, double vfoFreq, double ritFreq, double xitFreq)
+{
+    FCT_IDENTIFICATION;
+
+    qCDebug(function_parameters) << vfoid << vfoFreq << ritFreq << xitFreq;
+
+    if ( vfoid == VFO2 )
+        return;
+
+    if ( !isNonVfo )
+        lastTunedFrequencies = {vfoFreq, ritFreq, xitFreq};
+    applyTunedFrequencies(ritFreq, xitFreq);
+}
+
+void BandmapWidget::applyTunedFrequencies(double ritFreq, double xitFreq)
+{
+    FCT_IDENTIFICATION;
 
     isActive = currentBand.contains(ritFreq);
 
@@ -1866,11 +1888,11 @@ void BandmapWidget::drawMarkers(double frequency)
     scrollToFreq(frequency);
 }
 void BandmapWidget::updateMode(VFOID, const QString &, const QString &mode,
-                               const QString &subMode, qint32 width)
+                               const QString &subMode)
 {
     FCT_IDENTIFICATION;
 
-    qCDebug(function_parameters) << mode << subMode << width;
+    qCDebug(function_parameters) << mode << subMode;
 
     const QString &newMode = BandPlan::modeToModeGroup(mode);
 
@@ -2032,6 +2054,15 @@ void BandmapWidget::centerRXActionChecked(bool state)
 
     if ( keepRXCenter )
         scrollToFreq(rx_freq);
+}
+
+void BandmapWidget::focusNotesActionChecked(bool state)
+{
+    FCT_IDENTIFICATION;
+
+    focusNotesEnabled = state;
+    LogParam::setBandmapFocusNotes(objectName(), focusNotesEnabled);
+    updateStations();
 }
 
 void BandmapWidget::emergencyMarkersActionChecked(bool state)
