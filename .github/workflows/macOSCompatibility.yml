@@ -78,7 +78,10 @@ jobs:
           tar -xjf libusb.tar.bz2
           (
             cd libusb-1.0.29
-            ./configure --prefix="$DEPS_PREFIX" --enable-shared --disable-static
+            # configure detects pipe2 with a plain link test, which passes against a
+            # macOS 27+ SDK regardless of the deployment target. Force the
+            # pipe()+fcntl() fallback so the library still loads on older macOS.
+            ./configure --prefix="$DEPS_PREFIX" --enable-shared --disable-static ac_cv_func_pipe2=no
             make -j"$JOBS"
             make install
           )
@@ -280,6 +283,11 @@ jobs:
                   if not dependency.startswith(('@rpath/', '@loader_path/', '@executable_path/',
                                                 '/System/Library/', '/usr/lib/')):
                       raise SystemExit(f'Unbundled dependency in {path}: {dependency}')
+              # The minos check above cannot see system symbols that only exist on newer
+              # macOS. pipe2 is the known case (libSystem, macOS 27+).
+              imports = subprocess.check_output(['nm', '-u', str(path)], text=True, stderr=subprocess.DEVNULL)
+              if re.search(r'^_pipe2$', imports, re.MULTILINE):
+                  raise SystemExit(f'{path} imports pipe2, which is missing before macOS 27')
               count += 1
           if not count:
               raise SystemExit('No Mach-O binaries found')
