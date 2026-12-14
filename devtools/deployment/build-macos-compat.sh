@@ -139,6 +139,10 @@ build_sqlite_driver()
     echo "== Building Qt SQLite driver against the system SQLite"
     local sdk
     sdk="$(xcrun --show-sdk-path)"
+    # Configure from scratch: a cache left by another toolchain keeps its own
+    # implicit include dirs, so the SDK include dir below is no longer filtered
+    # out and lands ahead of libc++'s headers. The plugin is three files.
+    rm -rf "$WORK/sqlite-build"
     # QLog passes Qt's native SQLite handles to sqlite3_* directly. Both must
     # use the same SQLite library, rather than Qt's bundled SQLite copy.
     "$QT_ROOT_DIR/bin/qt-cmake" \
