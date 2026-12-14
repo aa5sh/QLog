@@ -391,7 +391,9 @@ phase_sign()
 
     echo "== Smoke test"
     "$APP/Contents/MacOS/rigctld" --version
-    QT_QPA_PLATFORM=offscreen "$APP/Contents/MacOS/$BUNDLE_BIN" --help > "$out_dir/compatibility-help.txt" 2>&1
+    # Use the bundled cocoa plugin: the bundle has no offscreen plugin, and the
+    # Qt install that could supply one is not present on the signing Mac.
+    "$APP/Contents/MacOS/$BUNDLE_BIN" --help > "$out_dir/compatibility-help.txt" 2>&1
     grep -q 'QLog Help' "$out_dir/compatibility-help.txt"
 
     echo "== Notarizing app"
