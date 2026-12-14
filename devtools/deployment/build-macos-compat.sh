@@ -310,7 +310,9 @@ PY
 
 add_plist_keys()
 {
-    /usr/libexec/PlistBuddy \
+    # res/macos/Info.plist already declares the key; only add it when missing.
+    /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP/Contents/Info.plist" >/dev/null 2>&1 \
+        || /usr/libexec/PlistBuddy \
         -c "Add :NSLocalNetworkUsageDescription string QLog needs local network access to communicate with radios, rotators, and other station devices." \
         "$APP/Contents/Info.plist"
 }

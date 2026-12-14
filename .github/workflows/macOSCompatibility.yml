@@ -298,7 +298,9 @@ jobs:
           set -euo pipefail
           PLIST="$GITHUB_WORKSPACE/build/$APP_NAME.app/Contents/Info.plist"
 
-          /usr/libexec/PlistBuddy \
+          # res/macos/Info.plist already declares the key; only add it when missing.
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$PLIST" >/dev/null 2>&1 \
+            || /usr/libexec/PlistBuddy \
             -c "Add :NSLocalNetworkUsageDescription string QLog needs local network access to communicate with radios, rotators, and other station devices." \
             "$PLIST"
 
