@@ -225,6 +225,12 @@ NewContactWidget::NewContactWidget(QWidget *parent) :
     /**************/
     /* CONNECTs   */
     /**************/
+    // Must stay queued. The signal is also emitted when a modal dialog takes the focus.
+    // A callbook login then waits for the Credential Store in a nested event loop, which
+    // never finishes on macOS while the dialog is still being opened.
+    connect(ui->callsignEdit, &QLineEdit::editingFinished,
+            this, &NewContactWidget::finalizeCallsignEdit, Qt::QueuedConnection);
+
     connect(&callbookManager, &CallbookManager::callsignResult,
             this, &NewContactWidget::setCallbookFields);
 
